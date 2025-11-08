@@ -1,271 +1,290 @@
 '''
-Jake Elkins built this boi
-
-spacecraft attitude control simulator, built in the OpenAI gym format for easy interface with popular RL libraries.
-
-this one is continuous control.
+Code inspired by Jake Elkins, modified for magnetorquer-based attitude control.
 '''
 
-import gym
-from gym import spaces, logger
-
+import gymnasium as gym
+from gymnasium import spaces, logger
 import numpy as np
 from numba import jit
 
+# ==============================================================================
+# JIT-Compiled Helper Functions
+# ==============================================================================
+
+@jit(nopython=True)
+def quat_multiply(q1, q2):
+    """Multiplies two quaternions."""
+    w1, x1, y1, z1 = q1[3], q1[0], q1[1], q1[2]
+    w2, x2, y2, z2 = q2[3], q2[0], q2[1], q2[2]
+    
+    w = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
+    x = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2
+    y = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2
+    z = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
+    
+    return np.array([x, y, z, w])
+
+@jit(nopython=True)
+def quat_inverse(q):
+    """Returns the inverse of a quaternion."""
+    return np.array([-q[0], -q[1], -q[2], q[3]])
+
+@jit(nopython=True)
+def quat_rotate(q, v):
+    """Rotates vector v by quaternion q."""
+    q_v = np.array([v[0], v[1], v[2], 0.0])
+    q_conj = quat_inverse(q)
+    rotated_q = quat_multiply(q, quat_multiply(q_v, q_conj))
+    return rotated_q[:3]
+    
+@jit(nopython = True)
+def randomAxisAngle(min_angle, max_angle):
+    """Generates a random axis-angle representation."""
+    phi = np.random.uniform(0, np.pi * 2)
+    costheta = np.random.uniform(-1, 1)
+    theta = np.arccos(costheta)
+    x = np.sin(theta) * np.cos(phi)
+    y = np.sin(theta) * np.sin(phi)
+    z = np.cos(theta)
+    angle = np.random.uniform(min_angle, max_angle) * np.pi / 180
+    return np.array([x, y, z, angle])
+
+@jit(nopython = True)
+def axisAngleToQuat(axis_angle):
+    """Converts an axis-angle to a quaternion."""
+    ehat_x, ehat_y, ehat_z, ang = axis_angle
+    q1 = ehat_x * np.sin(ang / 2)
+    q2 = ehat_y * np.sin(ang / 2)
+    q3 = ehat_z * np.sin(ang / 2)
+    q4 = np.cos(ang / 2)
+    return np.array([q1, q2, q3, q4])
+
+@jit(nopython = True)
+def getOmegaDot(omega, torque, I):
+    """Calculates the derivative of the angular velocity vector."""
+    Imat = np.diag(I)
+    Imat_inv = np.diag(1.0 / I)
+    Iw = Imat @ omega
+    omega_dot = Imat_inv @ (torque - np.cross(Iw, omega))
+    return omega_dot
+
+@jit(nopython = True)
+def getQDot(omega, quat):
+    """Calculates the derivative of the attitude quaternion."""
+    p, q, r = omega
+    omega_quat = np.array([p, q, r, 0.0])
+    q_dot = 0.5 * quat_multiply(quat, omega_quat)
+    return q_dot
+
+@jit(nopython = True)
+def RK4_omega_quat(h, omega0, q0, torque, I):
+    """Integrates the satellite dynamics using RK4."""
+    k_w = np.zeros((3, 4))
+    k_q = np.zeros((4, 4))
+
+    # K1
+    k_w[:, 0] = h * getOmegaDot(omega0, torque, I)
+    k_q[:, 0] = h * getQDot(omega0, q0)
+
+    # K2
+    k_w[:, 1] = h * getOmegaDot(omega0 + 0.5 * k_w[:, 0], torque, I)
+    k_q[:, 1] = h * getQDot(omega0 + 0.5 * k_w[:, 0], q0 + 0.5 * k_q[:, 0])
+    
+    # K3
+    k_w[:, 2] = h * getOmegaDot(omega0 + 0.5 * k_w[:, 1], torque, I)
+    k_q[:, 2] = h * getQDot(omega0 + 0.5 * k_w[:, 1], q0 + 0.5 * k_q[:, 1])
+
+    # K4
+    k_w[:, 3] = h * getOmegaDot(omega0 + k_w[:, 2], torque, I)
+    k_q[:, 3] = h * getQDot(omega0 + k_w[:, 2], q0 + k_q[:, 2])
+
+    # Update
+    omega1 = omega0 + (1/6) * (k_w[:, 0] + 2*k_w[:, 1] + 2*k_w[:, 2] + k_w[:, 3])
+    q1 = q0 + (1/6) * (k_q[:, 0] + 2*k_q[:, 1] + 2*k_q[:, 2] + k_q[:, 3])
+    
+    # Normalize quaternion
+    q1 /= np.linalg.norm(q1)
+
+    return omega1, q1
+
+@jit(nopython=True)
+def get_orbit_position(t, a, inclination):
+    """Calculates satellite position in ECI frame for a circular orbit."""
+    mean_motion = np.sqrt(MU_EARTH / a**3)
+    mean_anomaly = mean_motion * t
+    
+    true_anomaly = mean_anomaly
+    
+    x_orb = a * np.cos(true_anomaly)
+    y_orb = a * np.sin(true_anomaly)
+    
+    x_eci = x_orb
+    y_eci = y_orb * np.cos(inclination)
+    z_eci = y_orb * np.sin( inclination)
+    
+    return np.array([x_eci, y_eci, z_eci])
+
+@jit(nopython=True)
+def get_magnetic_field_ECI(r_eci):
+    """Calculates Earth's magnetic field vector at a position using a tilted dipole model."""
+    tilt_angle = np.deg2rad(11.5)
+    m_axis_norm = np.array([0.0, np.sin(tilt_angle), np.cos(tilt_angle)]) # Tilted towards y-z plane in ECI
+    m_dipole = M_EARTH * m_axis_norm
+    
+    r_norm = np.linalg.norm(r_eci)
+
+    B_eci = (MU_EARTH / (4*np.pi)) * ( (3 * r_eci * np.dot(m_dipole, r_eci) / (r_norm**5)) - (m_dipole / (r_norm**3)) )
+    
+    # A more common and simpler approximation:
+    r_mag = np.linalg.norm(r_eci)
+    m_hat = np.array([np.sin(tilt_angle), 0, np.cos(tilt_angle)])
+    B_vec = -B0 * (R_EARTH/r_mag)**3 * (3*np.dot(r_eci, m_hat)*r_eci/r_mag**2 - m_hat)
+    
+    return B_vec
+
+# ==============================================================================
+# Gym Environment
+# ==============================================================================
+
+# Earth and Orbit Constants
+R_EARTH = 6371.0e3  # Earth radius in meters
+MU_EARTH = 3.986004418e14  # Earth's gravitational parameter in m^3/s^2
+B0 = 3.12e-5  # Magnetic field strength at the equator in Tesla
+M_EARTH = 7.94e22 # Earth's magnetic dipole moment in A*m^2
 
 class AttitudeControlEnv(gym.Env):
 
-    # ---- toolbox ----
-    # all the typical functions needed for quaternion math stuff.
-    # set as staticmethod so numba will compile them for speeds
-
-    @staticmethod
-    @jit(nopython = True)
-    def _randomAxisAngle(min_angle, max_angle):
-        '''
-        generates random axis angle slew in form of
-        (x, y, z, angle)
-        angle in radians
-        '''
-        # generate phi and theta. then convert from spherical --> cartesian
-        phi = np.random.uniform(0,np.pi*2)
-        costheta = np.random.uniform(-1,1)
-
-        theta = np.arccos(costheta) #takes care of quadrant issue
-        x = np.sin(theta) * np.cos(phi)
-        y = np.sin(theta) * np.sin(phi)
-        z = np.cos(theta)
+    def __init__(self, steps=500):
         
-        # now snag our angle for the slew from the function bounds
-        angle = np.random.uniform(min_angle, max_angle)*np.pi/180
-
-        return np.array([x, y, z, angle])
-
-    @staticmethod
-    @jit(nopython = True)
-    def _axisAngleToQuat(axis_angle):
-        '''
-        requires np array of axis angle in [x, y, z, angle].
-        angle in rad. returns quaternion in [qv q4]
-        where q4 is real part and qv = q1 q2 q3
-        '''
-        # quat is [ehat_x sin(phi/2) ehat_y sin(phi/2) ehat_z sin(phi/2) cos(phi/2)]
-        ehat_x, ehat_y, ehat_z, ang = axis_angle
+        # Satellite and Orbit Parameters
+        self.altitude = 550e3  # 550 km altitude (assuming typical SpaceX Transporter release altitude)
+        self.orbit_radius = R_EARTH + self.altitude
+        self.inclination = np.deg2rad(38.6) 
         
-        q1 = ehat_x*np.sin(ang/2)
-        q2 = ehat_y*np.sin(ang/2)
-        q3 = ehat_z*np.sin(ang/2)
-        q4 = np.cos(ang/2)
+        mass = 1.33  # kg
+        side_length = 0.1  # meters
+        I_val = (1/6) * mass * side_length**2
+        self.I = np.array([I_val, I_val, I_val])
         
-        return np.array([q1, q2, q3, q4])
-
-    @staticmethod
-    @jit(nopython = True)
-    def _getOmegaDot(omega, torque, I):
-        Imat = np.diag(I)
-        Imat_inv = np.diag(np.divide(1, I))
+        self.max_dipole_moment = 1.0  # A*m^2
         
-        Iw = np.dot(Imat, omega)
-        arg = torque + (np.cross(Iw, omega))
+        self.h = 1/10  # Integrator time step in seconds
+        self.frameskip_num = 10 
+        self.sim_time = 0.0
+
+        self.max_angle_slew = 150.
+        self.min_angle_slew = 30.
         
-        omega_dot = np.dot(Imat_inv, arg)
-        return omega_dot
-
-    @staticmethod
-    @jit(nopython = True)
-    def _getQDot(omega, quat):
-        R = np.array([[1-(2*quat[1]**2)-(2*quat[2]**2), 2*quat[0]*quat[1] - 2*quat[2]*quat[3], 2*quat[0]*quat[2] + 2*quat[1]*quat[3]],
-          [2*quat[0]*quat[1] + 2*quat[2]*quat[3], 1-(2*quat[0]**2)-(2*quat[2]**2), 2*quat[1]*quat[2] - 2*quat[0]*quat[3]],
-          [2*quat[0]*quat[2] - 2*quat[1]*quat[3], 2*quat[1]*quat[2] + 2*quat[0]*quat[3], 1-(2*quat[0]**2)-(2*quat[1]**2)]
-         ])
-        omega_in = np.dot(R, omega)
-        
-        s = np.dot(-omega_in, quat[:3])
-        v = np.multiply(quat[-1], omega_in) + np.cross(omega_in, quat[:3])
-        
-        qdot = np.append(v, s)
-        
-        return qdot
-
-    @staticmethod
-    @jit(nopython = True)
-    def _RK4_omega_quat(_getOmegaDot, _getQDot, h, omega0, q0, torque, I):
-        # two matrices containing what we wanna do. k_w (for omega) and k_q (for quat)
-        k_w = np.zeros((3,4))
-        k_q = np.zeros((4,4))
-
-        k_q[:, 0] = h * _getQDot(omega0, q0)
-        k_w[:, 0] = h * _getOmegaDot(omega0, torque, I)
-
-        k_q[:, 1] = h * _getQDot(omega0 + (0.5*k_w[:,0]), q0+(0.5*k_q[:,0]))
-        k_w[:, 1] = h * _getOmegaDot(omega0 + (0.5*k_w[:,0]), torque, I)
-
-        k_q[:, 2] = h * _getQDot(omega0 + (0.5*k_w[:,1]), q0+(0.5*k_q[:,1]))
-        k_w[:, 2] = h * _getOmegaDot(omega0 + (0.5*k_w[:,1]), torque, I)
-
-        k_q[:, 3] = h * _getQDot(omega0 + (k_w[:,2]), q0+(k_q[:,2]))
-        k_w[:, 3] = h * _getOmegaDot(omega0 + (k_w[:,2]), torque, I)
-
-        q0 = q0 + (1/6)*np.dot(k_q, np.array([1.,2.,2.,1.]))
-        omega0 = omega0 + (1/6)*np.dot(k_w, np.array([1.,2.,2.,1.]))
-
-        q0 = np.divide(q0, np.linalg.norm(q0))
-        return omega0, q0
-
-
-    # -------end toolbox, start actual env-------
-
-
-
-
-    def __init__(self, torque_scale = 0.5, steps = 500):
-
-        # multiply this to scale the torques. we'll loop thru training to change this
-        self.torque_scale = torque_scale
-
-        self.frameskip_num = 20 # controls agent fideltiy. number of times to integrate between actions
-
-        self.max_angle_slew = 150.    # maximum angle for goal slew generation, in degrees
-        self.min_angle_slew = 30.    # minimum angle for goal slew generation, in degrees
-
-        self.I = np.array([0.872, 0.115, 0.797])    # rotational inertia tensor (assuming symmetric, this is the diagonal)
-
-        self.h = 1/240  # integrator fidelity (in seconds)
-
-        self.q_initial = np.array([0., 0., 0., 1.])  # initial quaternion (in world frame--always starts aligned with world frame)
-
-        high = np.array([1.0, 1.0, 1.0, 1.0, 10, 10, 10, 10, 1.0, 1.0, 1.0])
-
-        self.action_space = spaces.Box(-1, +1, (3,), dtype=np.float32)
+        # Observation Space: q_err (4), omega (3), B_body (3) -> Total 10
+        high = np.ones(10, dtype=np.float32)
         self.observation_space = spaces.Box(-high, high, dtype=np.float32)
-
-        self.nsteps = None
-
-        self.alpha = np.array([-1., -1., -1., 1.])
-
-        # ---thresholds for episode-----
+        
+        # Action space: magnetic dipole moment for each of the 3 axes
+        self.action_space = spaces.Box(-1.0, 1.0, (3,), dtype=np.float32)
 
         self.max_episode_steps = steps
-
-        self.max_ang_velo = 0.5
-
-        # --------------------------
+        self.max_ang_velo = 0.5  # rad/s
 
         self.steps_beyond_done = None
-
 
     def step(self, action):
-
-        self.nsteps += 1
-
-        action = np.clip(action, -1.0, 1.0)
-
-        torque = self.torque_scale * action
-
-        # step the env once with the torque applied:
-        self.omega, self.q_error = self._RK4_omega_quat(self._getOmegaDot, self._getQDot, self.h, self.omega, self.q_error, torque, self.I)
-
-        # empty the torques
-        torque = np.array([0., 0., 0.])
-
-        # propagate free rotation forward
-        for _ in range(self.frameskip_num):
-            self.omega, self.q_error = self._RK4_omega_quat(self._getOmegaDot, self._getQDot, self.h, self.omega, self.q_error, torque, self.I)
-
-
-        self.state = (self.q_error[3], self.q_error[0], self.q_error[1], self.q_error[2], self.q_error_dot[3], self.q_error_dot[0], self.q_error_dot[1], self.q_error_dot[2], self.omega[0], self.omega[1], self.omega[2])
         
-        curr_angle = 2*np.arccos(self.q_error[3])
+        # 1. Propagate orbit and find magnetic field in ECI
+        self.sim_time += self.h * self.frameskip_num
+        pos_eci = get_orbit_position(self.sim_time, self.orbit_radius, self.inclination)
+        B_eci = get_magnetic_field_ECI(pos_eci)
+
+        # 2. Rotate B-field into satellite's body frame
+        # We assume q_error is attitude of body w.r.t inertial, so q_inertial_to_body = q_error_inverse
+        q_inertial_to_body = quat_inverse(self.q_error)
+        self.B_body = quat_rotate(q_inertial_to_body, B_eci)
+        
+        # 3. Agent action is the desired dipole moment
+        dipole_moment = self.max_dipole_moment * np.clip(action.astype(np.float64), -1.0, 1.0)
+
+        # 4. Calculate torque: tau = M x B
+        torque = np.cross(dipole_moment, self.B_body)
+
+        # Propagate dynamics
+        for _ in range(self.frameskip_num):
+            self.omega, self.q_error = RK4_omega_quat(
+                self.h, self.omega, self.q_error, torque, self.I
+            )
+        
+        self.nsteps += 1
+        
+        self.state = np.concatenate([self.q_error, self.omega, self.B_body]).astype(np.float32)
+        
+        curr_angle_error = 2 * np.arccos(np.clip(self.q_error[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
 
-        done = omega_magnitude > self.max_ang_velo \
-                or self.nsteps >= self.max_episode_steps
+        done = bool(
+            omega_magnitude > self.max_ang_velo or
+            self.nsteps >= self.max_episode_steps
+        )
 
-        done = bool(done)
-
-        qs = self.q_error[3]
-
-        exceed = bool(omega_magnitude > self.max_ang_velo)
-        
-        if (self.q_error[3]) >= 0.99999762:
-            self.rew_mode = 'delta'
-
-        #--------REWARD---------
+        reward = 0.0
         if not done:
-            arg = curr_angle/(0.14*2*np.pi)
-            if qs > self.qs_prev:
-                reward = np.exp(-arg) - 0.5*(np.linalg.norm(action))
-            else:
-                reward = np.exp(-arg) - 0.5*(np.linalg.norm(action)) - 1.
-
-            if (self.q_error[3]) >= 0.99999762:
-                reward += 9.
-
+            angle_reward = np.exp(-1.0 * curr_angle_error)
+            control_penalty = 0.1 * np.linalg.norm(action)
+            reward = angle_reward - control_penalty
         elif self.steps_beyond_done is None:
-            # epsiode just ended
             self.steps_beyond_done = 0
-            if exceed:
-                reward = -25.
-            elif (self.q_error[3]) >= 0.99999762:
-                reward = 50.
+            if omega_magnitude > self.max_ang_velo:
+                reward = -100.0
+            elif abs(curr_angle_error) < np.deg2rad(1.0): 
+                reward = 100.0
             else:
-                reward = 0.
-            
-        
+                reward = -50.0
         else:
             if self.steps_beyond_done == 0:
-                logger.warn("You are calling 'step()' even though this environment has already returned done = True. You should always call 'reset()' once you receive 'done = True' -- any further steps are undefined behavior.")
+                logger.warn(
+                    "You are calling 'step()' even though this environment has "
+                    "already returned done = True. You should always call 'reset()' "
+                    "once you receive 'done = True' -- any further steps are "
+                    "undefined behavior."
+                )
             self.steps_beyond_done += 1
-            reward = 0.0
-        
-        self.qs_prev = qs
-        return np.array(self.state), reward, done, {}
 
+        return self.state, reward, done, False, {}
 
-
-
-
-    def reset(self, init_quat=None):
-
+    def reset(self, seed=None, options=None):
+        super().reset(seed=seed)
         self.nsteps = 0
+        self.sim_time = 0.0
 
-        self.rew_mode = 'grad'
+        # Create a random initial orientation error
+        goal_aa = randomAxisAngle(self.min_angle_slew, self.max_angle_slew)
+        self.q_error = axisAngleToQuat(goal_aa)
 
-
-        # generate goal quaternion and set it as initial goal as well. this will be current-->goal orn.
-        if init_quat is None:
-            goal_aa = self._randomAxisAngle(self.min_angle_slew, self.max_angle_slew)
-            self.q_error_0 = self._axisAngleToQuat(goal_aa)
-            self.q_error = self.q_error_0
-        else:
-            self.q_error_0 = init_quat
-            if len(self.q_error_0) != 4:
-                raise ValueError('invalid quat given')
-            self.q_error = self.q_error_0
-
-        self.q_error_0_val = np.dot(self.alpha, np.square(self.q_error_0))
-
-        self.q_error_prev = self.q_error_0_val
-
-        self.initial_angle = 2*np.arccos(self.q_error[3])
-
-        # initial rate of change of error quat for state vector
-        self.q_error_dot = np.array([0., 0., 0., 0.])
-
-        # q ref is the reference quaternion, or quat from initial-->current orn. 
-        self.q_ref = self.q_initial
-
-        # initial rate of change of ref quat for state vector
-        self.q_ref_dot = np.array([0., 0., 0., 0.])
-
-        # start from rest (this is angular velocity)
         self.omega = np.array([0., 0., 0.])
-
-        self.state = (self.q_error[3], self.q_error[0], self.q_error[1], self.q_error[2], self.q_error_dot[3], self.q_error_dot[0], self.q_error_dot[1], self.q_error_dot[2], self.omega[0], self.omega[1], self.omega[2])
         
+        # Calculate initial magnetic field for the first state
+        pos_eci = get_orbit_position(self.sim_time, self.orbit_radius, self.inclination)
+        B_eci = get_magnetic_field_ECI(pos_eci)
+        q_inertial_to_body = quat_inverse(self.q_error)
+        self.B_body = quat_rotate(q_inertial_to_body, B_eci)
+        
+        self.state = np.concatenate([self.q_error, self.omega, self.B_body]).astype(np.float32)
         self.steps_beyond_done = None
 
-        qs = self.q_error[3]
-        self.qs_prev = qs
+        return self.state, {} # Gymnasium reset returns obs and info dict
 
-        return np.array(self.state)
+# Test run (to be changed later)
+if __name__ == '__main__':
+    env = AttitudeControlEnv()
+    obs, info = env.reset()
+    print("Initial Observation:", obs)
+    
+    total_reward = 0
+    for i in range(1000):
+        action = env.action_space.sample()
+        obs, reward, terminated, truncated, info = env.step(action)
+        done = terminated or truncated
+        total_reward += reward
+        if (i+1) % 100 == 0:
+            print(f"Step: {i+1}, Reward: {reward:.2f}, Total Reward: {total_reward:.2f}")
+        if done:
+            print(f"Episode finished after {i+1} steps.")
+            break
+    env.close()
