@@ -30,7 +30,7 @@ class Visualizer(MainWindow):
         self.central_widget = QWidget()
         self.setCentralWidget(self.central_widget)
         self.layout = QHBoxLayout(self.central_widget)
-        
+
         self.plotter = QtInteractor(self.central_widget, shape=(1, 2))
         self.layout.addWidget(self.plotter.interactor, 1)
 
@@ -68,32 +68,30 @@ class Visualizer(MainWindow):
         self.plotter.enable_shadows()
         self.plotter.set_background('black')
 
-        texture_data = pv.examples.load_globe_texture().to_array()
-        flipped_texture_data = np.fliplr(texture_data)
-        earth_texture = pv.Texture(flipped_texture_data)
-        
-        self.earth = pv.Sphere(radius=R_EARTH, theta_resolution=60, phi_resolution=60)
-        self.earth.texture_map_to_plane(inplace=True)
-        self.plotter.add_mesh(self.earth, texture=earth_texture)
+        # Load in Earth texture
+        self.earth = pv.examples.load_globe()
+        self.earth.scale(R_EARTH / self.earth.bounds[1], inplace=True)
+        earth_texture = pv.examples.load_globe_texture()
+        self.plotter.add_mesh(self.earth, texture = earth_texture)
 
         self.satellite_actor = self.plotter.add_mesh(pv.Cube(center=(0,0,0), x_length=50e3, y_length=50e3, z_length=50e3), color='cyan') # Make satellite visible in main view
         self.target_actor = self.plotter.add_mesh(pv.Cube(center=(0,0,0), x_length=50e3, y_length=50e3, z_length=50e3), style='wireframe', color='green', opacity=0.5, line_width=2)
-        
+
         # Inset Close-up View Setup
         self.plotter.subplot(*self.inset_renderer_idx)
         self.plotter.set_background('lightgrey', top='black')
         self.plotter.add_text("Satellite Body Frame", position='upper_edge', font_size=10)
 
         self.plotter.add_light(pv.Light(position=(1, 1, 1), light_type='camera light'))
-        
+
         self.inset_satellite = self.plotter.add_mesh(pv.Cube(x_length=0.1, y_length=0.1, z_length=0.1), color='red', ambient=0.2, diffuse=0.8, specular=0.5)
         self.inset_target = self.plotter.add_mesh(pv.Cube(x_length=0.1, y_length=0.1, z_length=0.1), style='wireframe', color='green', opacity=0.3, line_width=3)
-        
+
         # Satellite orientation
         self.axis_x = self.plotter.add_arrows(np.zeros(3), np.array([0.1, 0, 0]), mag=1, color='red')
         self.axis_y = self.plotter.add_arrows(np.zeros(3), np.array([0, 0.1, 0]), mag=1, color='green')
         self.axis_z = self.plotter.add_arrows(np.zeros(3), np.array([0, 0, 0.1]), mag=1, color='blue')
-        
+
         # Goal orientation
         opacity = 0.25
         self.plotter.add_arrows(np.zeros(3), np.array([0.1, 0, 0]), mag=1, color='red', opacity=opacity)
@@ -117,7 +115,7 @@ class Visualizer(MainWindow):
 
         self.q_error, self.omega, self.b_body = obs[:4], obs[4:7], obs[7:10]
         self.update_actors()
-        
+
         angle_error_deg = np.rad2deg(2 * np.arccos(np.clip(self.q_error[3], -1.0, 1.0)))
         self.info_label.setText(f"Angle Error: {angle_error_deg:.2f}°\nOmega (rad/s): {np.linalg.norm(self.omega):.3f}")
 
@@ -129,16 +127,16 @@ class Visualizer(MainWindow):
         # Main Orbital View Update
         self.plotter.subplot(*self.main_renderer_idx)
         pos_eci = get_orbit_position(self.env.sim_time, self.env.orbit_radius, self.env.inclination)
-        
+
         self.satellite_actor.position, self.target_actor.position = pos_eci, pos_eci
         euler_angles = quat_to_euler_angles_deg(self.q_error)
         self.satellite_actor.orientation = euler_angles
-        
+
         q_body_to_inertial = self.q_error
         action = np.array([s.value() / 100.0 for s in self.sliders])
         dipole_moment = self.env.max_dipole_moment * action
         torque_body = np.cross(dipole_moment, self.b_body)
-        
+
         # Update ground track marker
         ground_pos = (pos_eci / np.linalg.norm(pos_eci)) * (R_EARTH + 10e3) # 10km altitude to prevent clipping
         if self.ground_track_marker: self.plotter.remove_actor(self.ground_track_marker)
@@ -151,14 +149,14 @@ class Visualizer(MainWindow):
 
     def update_inset_view(self, euler_angles, torque_body):
         self.plotter.subplot(*self.inset_renderer_idx)
-        
+
         self.inset_satellite.orientation = euler_angles
         self.axis_x.orientation = euler_angles
         self.axis_y.orientation = euler_angles
         self.axis_z.orientation = euler_angles
-        
+
         self.inset_target.orientation = (0, 0, 0)
-        
+
         # Draw vectors in the inset view
         if self.b_field_actor: self.plotter.remove_actor(self.b_field_actor)
         if self.torque_actor: self.plotter.remove_actor(self.torque_actor)
@@ -166,7 +164,7 @@ class Visualizer(MainWindow):
         # Scale vectors for good visibility in the closeup
         b_field_scaled = self.b_body / (np.linalg.norm(self.b_body) + 1e-9) * 0.1
         torque_scaled = torque_body / (np.linalg.norm(torque_body) + 1e-9) * 0.1
-        
+
         self.b_field_actor = self.plotter.add_arrows(np.zeros(3), b_field_scaled, mag=1, color='indigo')
         self.torque_actor = self.plotter.add_arrows(np.zeros(3), torque_scaled, mag=1, color='yellow')
 

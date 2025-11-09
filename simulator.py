@@ -159,7 +159,7 @@ class AttitudeControlEnv(gym.Env):
         # Satellite and Orbit Parameters
         self.altitude = 550e3  # 550 km altitude (assuming typical SpaceX Transporter release altitude)
         self.orbit_radius = R_EARTH + self.altitude
-        self.inclination = np.deg2rad(38.6) # flying over STL
+        self.inclination = np.deg2rad(-38.6) # flying over STL
         
         mass = 1.33  # kg
         side_length = 0.1  # meters
