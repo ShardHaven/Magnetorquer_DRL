@@ -1,5 +1,5 @@
 '''
-Code inspired by Jake Elkins, modified for magnetorquer-based attitude control.
+Code inspired by Jake Elkins (https://github.com/jakeelkins/rl-attitude-control), modified for magnetorquer-based attitude control.
 '''
 
 import gymnasium as gym
@@ -159,14 +159,14 @@ class AttitudeControlEnv(gym.Env):
         # Satellite and Orbit Parameters
         self.altitude = 550e3  # 550 km altitude (assuming typical SpaceX Transporter release altitude)
         self.orbit_radius = R_EARTH + self.altitude
-        self.inclination = np.deg2rad(38.6) 
+        self.inclination = np.deg2rad(38.6) # flying over STL
         
         mass = 1.33  # kg
         side_length = 0.1  # meters
         I_val = (1/6) * mass * side_length**2
-        self.I = np.array([I_val, I_val, I_val])
+        self.I = np.array([I_val, I_val, I_val]) # assume uniform cube, can/should be changed later to add more complexity
         
-        self.max_dipole_moment = 1.0  # A*m^2
+        self.max_dipole_moment = 1.0  # A*m^2 (rough estimation provided by Aidan)
         
         self.h = 1/10  # Integrator time step in seconds
         self.frameskip_num = 10 
@@ -268,7 +268,7 @@ class AttitudeControlEnv(gym.Env):
         self.state = np.concatenate([self.q_error, self.omega, self.B_body]).astype(np.float32)
         self.steps_beyond_done = None
 
-        return self.state, {} # Gymnasium reset returns obs and info dict
+        return self.state, {}
 
 # Test run (to be changed later)
 if __name__ == '__main__':
