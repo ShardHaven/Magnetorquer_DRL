@@ -65,7 +65,7 @@ def getOmegaDot(omega, torque, I):
     Imat = np.diag(I)
     Imat_inv = np.diag(1.0 / I)
     Iw = Imat @ omega
-    omega_dot = Imat_inv @ (torque - np.cross(Iw, omega))
+    omega_dot = Imat_inv @ (torque - np.cross(omega, Iw))
     return omega_dot
 
 @jit(nopython = True)
@@ -128,14 +128,6 @@ def get_orbit_position(t, a, inclination):
 def get_magnetic_field_ECI(r_eci):
     """Calculates Earth's magnetic field vector at a position using a tilted dipole model."""
     tilt_angle = np.deg2rad(11.5)
-    m_axis_norm = np.array([0.0, np.sin(tilt_angle), np.cos(tilt_angle)]) # Tilted towards y-z plane in ECI
-    m_dipole = M_EARTH * m_axis_norm
-    
-    r_norm = np.linalg.norm(r_eci)
-
-    B_eci = (MU_EARTH / (4*np.pi)) * ( (3 * r_eci * np.dot(m_dipole, r_eci) / (r_norm**5)) - (m_dipole / (r_norm**3)) )
-    
-    # A more common and simpler approximation:
     r_mag = np.linalg.norm(r_eci)
     m_hat = np.array([np.sin(tilt_angle), 0, np.cos(tilt_angle)])
     B_vec = -B0 * (R_EARTH/r_mag)**3 * (3*np.dot(r_eci, m_hat)*r_eci/r_mag**2 - m_hat)
@@ -195,8 +187,8 @@ class AttitudeControlEnv(gym.Env):
         B_eci = get_magnetic_field_ECI(pos_eci)
 
         # 2. Rotate B-field into satellite's body frame
-        # We assume q_error is attitude of body w.r.t inertial, so q_inertial_to_body = q_error_inverse
-        q_inertial_to_body = quat_inverse(self.q_error)
+        # We assume q_attitude is attitude of body w.r.t inertial, so q_inertial_to_body = q_attitude_inverse
+        q_inertial_to_body = quat_inverse(self.q_attitude)
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
         
         # 3. Agent action is the desired dipole moment
@@ -207,15 +199,15 @@ class AttitudeControlEnv(gym.Env):
 
         # Propagate dynamics
         for _ in range(self.frameskip_num):
-            self.omega, self.q_error = RK4_omega_quat(
-                self.h, self.omega, self.q_error, torque, self.I
+            self.omega, self.q_attitude = RK4_omega_quat(
+                self.h, self.omega, self.q_attitude, torque, self.I
             )
         
         self.nsteps += 1
         
-        self.state = np.concatenate([self.q_error, self.omega, self.B_body]).astype(np.float32)
+        self.state = np.concatenate([self.q_attitude, self.omega, self.B_body]).astype(np.float32)
         
-        curr_angle_error = 2 * np.arccos(np.clip(self.q_error[3], -1.0, 1.0))
+        curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
 
         done = bool(
@@ -255,17 +247,17 @@ class AttitudeControlEnv(gym.Env):
 
         # Create a random initial orientation error
         goal_aa = randomAxisAngle(self.min_angle_slew, self.max_angle_slew)
-        self.q_error = axisAngleToQuat(goal_aa)
+        self.q_attitude = axisAngleToQuat(goal_aa)
 
         self.omega = np.array([0., 0., 0.])
         
         # Calculate initial magnetic field for the first state
         pos_eci = get_orbit_position(self.sim_time, self.orbit_radius, self.inclination)
         B_eci = get_magnetic_field_ECI(pos_eci)
-        q_inertial_to_body = quat_inverse(self.q_error)
+        q_inertial_to_body = quat_inverse(self.q_attitude)
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
         
-        self.state = np.concatenate([self.q_error, self.omega, self.B_body]).astype(np.float32)
+        self.state = np.concatenate([self.q_attitude, self.omega, self.B_body]).astype(np.float32)
         self.steps_beyond_done = None
 
         return self.state, {}
