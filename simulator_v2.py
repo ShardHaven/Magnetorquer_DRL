@@ -273,7 +273,6 @@ class AttitudeControlEnv(gym.Env):
         self.steps_beyond_done = None
 
     def step(self, action):
-        
         # Propagate time and calculate current date
         self.sim_time += self.h * self.frameskip_num
         current_date = self.sim_epoch + timedelta(seconds=self.sim_time)
