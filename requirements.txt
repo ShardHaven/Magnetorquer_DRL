@@ -1,0 +1,8 @@
+gymnasium
+numpy
+numba
+ppigrf
+pandas
+pyvista
+pyvistaqt
+pyqt5
