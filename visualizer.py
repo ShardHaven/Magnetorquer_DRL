@@ -103,7 +103,7 @@ class Visualizer(MainWindow):
 
     def reset_environment(self):
         obs, _ = self.env.reset()
-        self.q_error, self.omega, self.b_body = obs[:4], obs[4:7], obs[7:10]
+        self.q_attitude, self.omega, self.b_body = obs[:4], obs[4:7], obs[7:10]
         for slider in self.sliders: slider.setValue(0)
         self.target_actor.orientation = (0, 0, 0)
         self.update_actors()
@@ -113,10 +113,10 @@ class Visualizer(MainWindow):
         obs, _, terminated, truncated, _ = self.env.step(action)
         done = terminated or truncated
 
-        self.q_error, self.omega, self.b_body = obs[:4], obs[4:7], obs[7:10]
+        self.q_attitude, self.omega, self.b_body = obs[:4], obs[4:7], obs[7:10]
         self.update_actors()
 
-        angle_error_deg = np.rad2deg(2 * np.arccos(np.clip(self.q_error[3], -1.0, 1.0)))
+        angle_error_deg = np.rad2deg(2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0)))
         self.info_label.setText(f"Angle Error: {angle_error_deg:.2f}°\nOmega (rad/s): {np.linalg.norm(self.omega):.3f}")
 
         if done:
@@ -129,10 +129,10 @@ class Visualizer(MainWindow):
         pos_eci = get_orbit_position(self.env.sim_time, self.env.orbit_radius, self.env.inclination)
 
         self.satellite_actor.position, self.target_actor.position = pos_eci, pos_eci
-        euler_angles = quat_to_euler_angles_deg(self.q_error)
+        euler_angles = quat_to_euler_angles_deg(self.q_attitude)
         self.satellite_actor.orientation = euler_angles
 
-        q_body_to_inertial = self.q_error
+        q_body_to_inertial = self.q_attitude
         action = np.array([s.value() / 100.0 for s in self.sliders])
         dipole_moment = self.env.max_dipole_moment * action
         torque_body = np.cross(dipole_moment, self.b_body)
