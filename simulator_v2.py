@@ -127,9 +127,15 @@ def keplerian_to_eci(a, e, i, raan, argp, t):
     # Position in the orbital (perifocal) frame
     # (P-axis towards periapsis, Q-axis in direction of motion, W-axis normal to orbit)
     r_pqw = np.array([r * np.cos(nu), r * np.sin(nu), 0.0])
-    cO = np.cos(raan); sO = np.sin(raan); co = np.cos(argp); so = np.sin(argp); ci = np.cos(i); si = np.sin(i)
+    cO = np.cos(raan)
+    sO = np.sin(raan)
+    co = np.cos(argp)
+    so = np.sin(argp)
+    ci = np.cos(i)
+    si = np.sin(i)
     R = np.array([ [cO*co - sO*ci*so, -cO*so - sO*ci*co, sO*si], [sO*co + cO*ci*so, -sO*so + cO*ci*co, -cO*si], [si*so, si*co, ci] ])
-    r_eci = R @ r_pqw; return r_eci
+    r_eci = R @ r_pqw
+    return r_eci
 
 @jit(nopython=True)
 def get_gravity_gradient_torque(pos_eci, q_attitude, I):
@@ -247,10 +253,12 @@ def get_magnetic_field_igrf(pos_eci, date):
 R_EARTH = 6371.0e3
 MU_EARTH = 3.986004418e14
 W_EARTH = 7.2921150e-5  # Earth's rotation rate in rad/s
+J2_EARTH = 0.0010826267
 
 class AttitudeControlEnv(gym.Env):
 
     def __init__(self, steps=500):
+
         # SIMULATION TIME PARAMETERS
         self.sim_epoch = datetime(2024, 1, 1, 0, 0, 0) # Set a start date for the simulation
         self.sim_time = 0.0 # Seconds from epoch
@@ -259,21 +267,38 @@ class AttitudeControlEnv(gym.Env):
         high = np.ones(10, dtype=np.float32)
         self.observation_space = spaces.Box(-high, high, dtype=np.float32)
         
-        # ORBITAL PARAMETERS (Sun-synchronous LEO)
+        # ORBITAL PARAMETERS (Sun-synchronous LEO with J2 perturbations)
         altitude_km = 550.0
-        self.semi_major_axis_m = R_EARTH + altitude_km * 1e3
-        
+        a = R_EARTH + altitude_km * 1e3
+        e = 0.001
+        i_rad = np.deg2rad(97.6)
+
+        self.initial_semi_major_axis_m = a
+
         # Eccentricity (e): 0 for circular, <0.01 is "near-circular"
-        self.eccentricity = 0.001
-        
+        self.initial_eccentricity = e
+
         # Inclination (i): Angle of the orbit plane from the equator.
-        self.inclination_rad = np.deg2rad(97.6) # Typical Sun-Synchronous Orbit (SSO)
-        
+        self.initial_inclination_rad = i_rad # Typical Sun-Synchronous Orbit (SSO)
+
         # Right Ascension of the Ascending Node (RAAN, Ω): Rotates the orbit plane around the Z-axis.
-        self.raan_rad = np.deg2rad(45.0)
-        
+        self.initial_raan_rad = np.deg2rad(45.0)
+
         # Argument of Perigee (ω): Rotates the ellipse within the orbit plane.
-        self.arg_perigee_rad = np.deg2rad(10.0)
+        self.initial_arg_perigee_rad = np.deg2rad(10.0)
+
+        self.semi_major_axis_m = self.initial_semi_major_axis_m
+        self.eccentricity = self.initial_eccentricity
+        self.inclination_rad = self.initial_inclination_rad
+        self.raan_rad = self.initial_raan_rad
+        self.arg_perigee_rad = self.initial_arg_perigee_rad
+
+        n = np.sqrt(MU_EARTH / a**3)  # Mean motion
+        p = a * (1 - e**2)  # Semi-latus rectum
+        K = (3/2) * J2_EARTH * (R_EARTH**2 / p**2) * n
+        
+        self.raan_dot = -K * np.cos(i_rad)  # rad/s
+        self.arg_perigee_dot = K * (5/2 * np.sin(i_rad)**2 - 2) # rad/s
 
         # SATELLITE PARAMETERS
         mass = 1.33 # kg
@@ -295,8 +320,13 @@ class AttitudeControlEnv(gym.Env):
 
     def step(self, action):
         # Propagate time and calculate current date
-        self.sim_time += self.h * self.frameskip_num
+        dt = self.h * self.frameskip_num
+        self.sim_time += dt
         current_date = self.sim_epoch + timedelta(seconds=self.sim_time)
+        self.raan_rad += self.raan_dot * dt
+        self.arg_perigee_rad += self.arg_perigee_dot * dt
+        self.raan_rad %= (2 * np.pi)
+        self.arg_perigee_rad %= (2 * np.pi)
 
         # Propagate orbit and find magnetic field in ECI using IGRF
         pos_eci = keplerian_to_eci(
@@ -355,6 +385,13 @@ class AttitudeControlEnv(gym.Env):
         super().reset(seed=seed)
         self.nsteps = 0
         self.sim_time = 0.0
+
+        # Reset J2 orbit parameters
+        self.arg_perigee_rad = self.initial_arg_perigee_rad
+        self.raan_rad = self.initial_raan_rad
+        self.semi_major_axis_m = self.initial_semi_major_axis_m
+        self.eccentricity = self.initial_eccentricity
+        self.inclination_rad = self.initial_inclination_rad
         
         # Reset to epoch date
         current_date = self.sim_epoch + timedelta(seconds=self.sim_time)
