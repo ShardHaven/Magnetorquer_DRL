@@ -6,3 +6,4 @@ pandas
 pyvista
 pyvistaqt
 pyqt5
+scipy
