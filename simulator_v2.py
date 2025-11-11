@@ -131,6 +131,23 @@ def keplerian_to_eci(a, e, i, raan, argp, t):
     R = np.array([ [cO*co - sO*ci*so, -cO*so - sO*ci*co, sO*si], [sO*co + cO*ci*so, -sO*so + cO*ci*co, -cO*si], [si*so, si*co, ci] ])
     r_eci = R @ r_pqw; return r_eci
 
+@jit(nopython=True)
+def get_gravity_gradient_torque(pos_eci, q_attitude, I):
+    """Calculates the gravity gradient disturbance torque."""
+    # Get the nadir vector (direction to Earth) in the ECI frame
+    r_norm = np.linalg.norm(pos_eci)
+    n_eci = -pos_eci / r_norm
+    
+    # Rotate the nadir vector into the satellite's body frame
+    q_inertial_to_body = quat_inverse(q_attitude)
+    n_body = quat_rotate(q_inertial_to_body, n_eci)
+    
+    # Calculate the torque using the formula
+    Imat = np.diag(I)
+    torque_gg = (3 * MU_EARTH / r_norm**3) * np.cross(n_body, Imat @ n_body)
+    
+    return torque_gg
+
 # ==============================================================================
 # Magnetic Field Model and Coordinate Transforms
 # ==============================================================================
@@ -282,6 +299,10 @@ class AttitudeControlEnv(gym.Env):
             self.semi_major_axis_m, self.eccentricity, self.inclination_rad, 
             self.raan_rad, self.arg_perigee_rad, self.sim_time
         )
+
+        # Get gravity torque
+        torque_gg = get_gravity_gradient_torque(pos_eci, self.q_attitude, self.I)
+
         B_eci = get_magnetic_field_igrf(pos_eci, current_date)
 
         # Rotate B-field into satellite's body frame
@@ -292,7 +313,7 @@ class AttitudeControlEnv(gym.Env):
         dipole_moment = self.max_dipole_moment * np.clip(action.astype(np.float64), -1.0, 1.0)
 
         # Calculate torque: tau = M x B
-        torque = np.cross(dipole_moment, self.B_body)
+        torque = np.cross(dipole_moment, self.B_body) + torque_gg
 
         # Propagate dynamics
         for _ in range(self.frameskip_num):
