@@ -280,7 +280,11 @@ class AttitudeControlEnv(gym.Env):
         side_length = 0.1 # meters
         I_val = (1/6) * mass * side_length**2
         self.I = np.array([I_val, I_val, I_val])
+
+        # MAGNETORQUER PARAMETERS
         self.max_dipole_moment = 1.0 # A·m²
+        self.remanence_factor = 0.95
+        self.actual_dipole = np.array([0., 0., 0.])
         
         # Action space: magnetic dipole moment for each of the 3 axes
         self.action_space = spaces.Box(-1.0, 1.0, (3,), dtype=np.float32)
@@ -300,7 +304,7 @@ class AttitudeControlEnv(gym.Env):
             self.raan_rad, self.arg_perigee_rad, self.sim_time
         )
 
-        # Get gravity torque
+        # Get torque caused by gravity gradient
         torque_gg = get_gravity_gradient_torque(pos_eci, self.q_attitude, self.I)
 
         B_eci = get_magnetic_field_igrf(pos_eci, current_date)
@@ -309,11 +313,15 @@ class AttitudeControlEnv(gym.Env):
         q_inertial_to_body = quat_inverse(self.q_attitude)
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
         
-        # Agent action is the desired dipole moment
+        # Agent action is the desired dipole moment, accounting for rememberance
         dipole_moment = self.max_dipole_moment * np.clip(action.astype(np.float64), -1.0, 1.0)
+        alpha = self.remanence_factor
+        self.actual_dipole = alpha * self.actual_dipole + (1 - alpha) * dipole_moment
 
         # Calculate torque: tau = M x B
-        torque = np.cross(dipole_moment, self.B_body) + torque_gg
+        torque = np.cross(self.actual_dipole, self.B_body)
+        
+        torque += torque_gg
 
         # Propagate dynamics
         for _ in range(self.frameskip_num):
@@ -350,6 +358,9 @@ class AttitudeControlEnv(gym.Env):
         
         # Reset to epoch date
         current_date = self.sim_epoch + timedelta(seconds=self.sim_time)
+
+        # Reset dipole moment
+        self.actual_dipole = np.array([0., 0., 0.])
 
         # Create a random initial orientation
         goal_aa = randomAxisAngle(self.min_angle_slew, self.max_angle_slew)
