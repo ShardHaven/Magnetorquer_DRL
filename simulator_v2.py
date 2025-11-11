@@ -6,9 +6,12 @@ import gymnasium as gym
 from gymnasium import spaces, logger
 import numpy as np
 from numba import jit
+from datetime import datetime, timedelta
+import ppigrf
+import pandas as pd
 
 # ==============================================================================
-# JIT-Compiled Helper Functions
+# JIT-Compiled Helper Functions (No changes here)
 # ==============================================================================
 
 @jit(nopython=True)
@@ -65,7 +68,6 @@ def getOmegaDot(omega, torque, I):
     Imat = np.diag(I)
     Imat_inv = np.diag(1.0 / I)
     Iw = Imat @ omega
-    # Corrected cross product order: omega x (I*omega)
     omega_dot = Imat_inv @ (torque - np.cross(omega, Iw))
     return omega_dot
 
@@ -110,23 +112,10 @@ def RK4_omega_quat(h, omega0, q0, torque, I):
 
 @jit(nopython=True)
 def keplerian_to_eci(a, e, i, raan, argp, t):
-    """
-    Calculates satellite position in the ECI frame from Keplerian elements.
-    This model assumes the simulation starts at t=0 at the periapsis.
-    """
-    # Calculate Mean Motion
-    mean_motion = np.sqrt(MU_EARTH / a**3)
-    
-    # Calculate Mean Anomaly
-    mean_anomaly = mean_motion * t
-    
-    # Solve Kepler's Equation for Eccentric Anomaly (E)
-    # M = E - e*sin(E)
-    # We use Newton-Raphson method. 8 iterations is more than enough for LEO.
-    E = mean_anomaly  # Initial guess
+    mean_motion = np.sqrt(MU_EARTH / a**3); mean_anomaly = mean_motion * t
+    E = mean_anomaly
     for _ in range(8):
-        f = E - e * np.sin(E) - mean_anomaly
-        f_prime = 1 - e * np.cos(E)
+        f = E - e * np.sin(E) - mean_anomaly; f_prime = 1 - e * np.cos(E)
         E = E - f / f_prime
 
     # Calculate True Anomaly (nu), the actual angle of the satellite in its orbit from periapsis.
@@ -138,56 +127,123 @@ def keplerian_to_eci(a, e, i, raan, argp, t):
     # Position in the orbital (perifocal) frame
     # (P-axis towards periapsis, Q-axis in direction of motion, W-axis normal to orbit)
     r_pqw = np.array([r * np.cos(nu), r * np.sin(nu), 0.0])
+    cO = np.cos(raan); sO = np.sin(raan); co = np.cos(argp); so = np.sin(argp); ci = np.cos(i); si = np.sin(i)
+    R = np.array([ [cO*co - sO*ci*so, -cO*so - sO*ci*co, sO*si], [sO*co + cO*ci*so, -sO*so + cO*ci*co, -cO*si], [si*so, si*co, ci] ])
+    r_eci = R @ r_pqw; return r_eci
 
-    # Create rotation matrix from perifocal to ECI frame. This is a 3-1-3 Euler angle rotation
-    cO = np.cos(raan)
-    sO = np.sin(raan)
-    co = np.cos(argp)
-    so = np.sin(argp)
-    ci = np.cos(i)
-    si = np.sin(i)
+# ==============================================================================
+# Magnetic Field Model and Coordinate Transforms
+# ==============================================================================
 
-    # Rotation matrix
-    R = np.array([
-        [cO*co - sO*ci*so, -cO*so - sO*ci*co, sO*si],
-        [sO*co + cO*ci*so, -sO*so + cO*ci*co, -cO*si],
-        [si*so,             si*co,              ci]
+def eci_to_ecef(r_eci, gmst):
+    """Converts ECI coordinates to ECEF coordinates."""
+    rot_mat = np.array([
+        [np.cos(gmst), np.sin(gmst), 0],
+        [-np.sin(gmst), np.cos(gmst), 0],
+        [0, 0, 1]
     ])
+    return rot_mat @ r_eci
 
-    # Rotate the position vector to the ECI frame
-    r_eci = R @ r_pqw
+def ecef_to_geodetic(r_ecef):
+    """Converts ECEF coordinates to geodetic coordinates (lat, lon, alt)."""
+    a = 6378137.0  # WGS-84 semi-major axis
+    e_sq = 6.69437999014e-3  # WGS-84 first eccentricity squared
+    x, y, z = r_ecef
     
-    return r_eci
+    lon = np.arctan2(y, x)
+    p = np.sqrt(x**2 + y**2)
+    
+    # Iterative method to find latitude and altitude
+    lat = np.arctan2(z, p * (1 - e_sq))
+    alt = 0.0
+    for _ in range(5): # 5 iterations is sufficient for high accuracy
+        N = a / np.sqrt(1 - e_sq * np.sin(lat)**2)
+        alt = p / np.cos(lat) - N
+        lat = np.arctan2(z, p * (1 - e_sq * N / (N + alt)))
+        
+    return np.rad2deg(lat), np.rad2deg(lon), alt
 
-@jit(nopython=True)
-def get_magnetic_field_ECI(r_eci):
-    """Calculates Earth's magnetic field vector at a position using a tilted dipole model."""
-    tilt_angle = np.deg2rad(11.5)
-    r_mag = np.linalg.norm(r_eci)
-    # Dipole axis tilted around the ECI Y-axis
-    m_hat = np.array([np.sin(tilt_angle), 0, np.cos(tilt_angle)])
-    B_vec = -B0 * (R_EARTH/r_mag)**3 * (3*np.dot(r_eci, m_hat)*r_eci/r_mag**2 - m_hat)
+def _get_igrf_ned(lat_deg, lon_deg, alt_km, date):
+    """Gets the IGRF magnetic field vector in NED frame using ppigrf."""
+    pd_date = pd.Timestamp(date)
     
-    return B_vec
+    # ppigrf expects geocentric radius in km. Use mean Earth radius as an approximation.
+    r_km = 6371.2 + alt_km
+    out = ppigrf.igrf(
+        lon=lon_deg, lat=lat_deg, h=r_km, date=pd_date
+    )
+    
+    return np.squeeze(np.array(out[:3], dtype=float))
+    
+def get_magnetic_field_igrf(pos_eci, date):
+    """
+    Calculates Earth's magnetic field vector using the IGRF model via aacgmv2.
+    The final vector is returned in the ECI frame.
+    """
+    # Get current Greenwich Mean Sidereal Time (GMST) for ECI->ECEF rotation
+    jd = 367*date.year - int(7*(date.year+int((date.month+9)/12))/4) + int(275*date.month/9) + date.day + 1721013.5
+    jd_ut1 = jd + (date.hour + date.minute/60.0 + date.second/3600.0)/24.0
+    t_ut1 = (jd_ut1 - 2451545.0) / 36525.0
+    gmst = 280.46061837 + 360.98564736629 * (jd_ut1 - 2451545.0) + 0.000387933*t_ut1**2 - t_ut1**3/38710000.0
+    gmst_rad = np.deg2rad(gmst % 360.0)
+
+    # Convert ECI to ECEF (to account for Earth's rotation)
+    pos_ecef = eci_to_ecef(pos_eci, gmst_rad)
+    
+    # Convert ECEF to Geodetic (lat, lon, alt) for IGRF model
+    lat, lon, alt_m = ecef_to_geodetic(pos_ecef)
+    alt_km = alt_m / 1000.0
+
+    # Call the IGRF model
+    B_ned = _get_igrf_ned(lat, lon, alt_km, date)
+    
+    # The result is in NED (North, East, Down) frame. Convert it back to ECI.
+    lat_rad = np.deg2rad(lat)
+    lon_rad = np.deg2rad(lon)
+    clat = np.cos(lat_rad); slat = np.sin(lat_rad)
+    clon = np.cos(lon_rad); slon = np.sin(lon_rad)
+    
+    R_ned_to_ecef = np.array([
+        [-slat * clon, -slon, -clat * clon],
+        [-slat * slon,  clon, -clat * slon],
+        [ clat,          0,   -slat]
+    ])
+    
+    B_ecef = R_ned_to_ecef @ B_ned
+    
+    R_ecef_to_eci = np.array([
+        [np.cos(gmst_rad), -np.sin(gmst_rad), 0],
+        [np.sin(gmst_rad), np.cos(gmst_rad), 0],
+        [0, 0, 1]
+    ])
+    
+    B_eci = R_ecef_to_eci @ B_ecef
+    
+    # IGRF returns in nT, convert to Tesla
+    return B_eci * 1e-9
 
 # ==============================================================================
 # Gym Environment
 # ==============================================================================
 
 # Earth and Orbit Constants
-R_EARTH = 6371.0e3  # Earth radius in meters
-MU_EARTH = 3.986004418e14  # Earth's gravitational parameter in m^3/s^2
-B0 = 3.12e-5  # Magnetic field strength at the equator in Tesla
+R_EARTH = 6371.0e3
+MU_EARTH = 3.986004418e14
+W_EARTH = 7.2921150e-5  # Earth's rotation rate in rad/s
 
 class AttitudeControlEnv(gym.Env):
 
     def __init__(self, steps=500):
+        # SIMULATION TIME PARAMETERS
+        self.sim_epoch = datetime(2024, 1, 1, 0, 0, 0) # Set a start date for the simulation
+        self.sim_time = 0.0 # Seconds from epoch
+        self.h = 1/10; self.frameskip_num = 10
+        self.max_angle_slew = 150.; self.min_angle_slew = 30.
+        high = np.ones(10, dtype=np.float32)
+        self.observation_space = spaces.Box(-high, high, dtype=np.float32)
         
-        # === Satellite and Orbit Parameters ===
-        # Typical values for a 1U CubeSat in LEO
-        
-        # ORBITAL ELEMENTS:
-        altitude_km = 550.0  # km
+        # ORBITAL PARAMETERS (Sun-synchronous LEO)
+        altitude_km = 550.0
         self.semi_major_axis_m = R_EARTH + altitude_km * 1e3
         
         # Eccentricity (e): 0 for circular, <0.01 is "near-circular"
@@ -202,27 +258,15 @@ class AttitudeControlEnv(gym.Env):
         # Argument of Perigee (ω): Rotates the ellipse within the orbit plane.
         self.arg_perigee_rad = np.deg2rad(10.0)
 
-        # SATELLITE PARAMETERS:
-        mass = 1.33  # kg
-        side_length = 0.1  # meters
+        # SATELLITE PARAMETERS
+        mass = 1.33 # kg
+        side_length = 0.1 # meters
         I_val = (1/6) * mass * side_length**2
         self.I = np.array([I_val, I_val, I_val])
-        self.max_dipole_moment = 1.0  # A*m^2
-        
-        # SIMULATION PARAMETERS:
-        self.h = 1/10  # Integrator time step in seconds
-        self.frameskip_num = 10 
-        self.sim_time = 0.0
-        self.max_angle_slew = 150.
-        self.min_angle_slew = 30.
-        
-        # Observation Space: q_attitude (4), omega (3), B_body (3) -> Total 10
-        high = np.ones(10, dtype=np.float32)
-        self.observation_space = spaces.Box(-high, high, dtype=np.float32)
+        self.max_dipole_moment = 1.0 # A·m²
         
         # Action space: magnetic dipole moment for each of the 3 axes
         self.action_space = spaces.Box(-1.0, 1.0, (3,), dtype=np.float32)
-
         self.max_episode_steps = steps
         self.max_ang_velo = 0.5  # rad/s
 
@@ -230,13 +274,16 @@ class AttitudeControlEnv(gym.Env):
 
     def step(self, action):
         
-        # Propagate orbit and find magnetic field in ECI
+        # Propagate time and calculate current date
         self.sim_time += self.h * self.frameskip_num
+        current_date = self.sim_epoch + timedelta(seconds=self.sim_time)
+
+        # Propagate orbit and find magnetic field in ECI using IGRF
         pos_eci = keplerian_to_eci(
             self.semi_major_axis_m, self.eccentricity, self.inclination_rad, 
             self.raan_rad, self.arg_perigee_rad, self.sim_time
         )
-        B_eci = get_magnetic_field_ECI(pos_eci)
+        B_eci = get_magnetic_field_igrf(pos_eci, current_date)
 
         # Rotate B-field into satellite's body frame
         q_inertial_to_body = quat_inverse(self.q_attitude)
@@ -260,12 +307,7 @@ class AttitudeControlEnv(gym.Env):
         
         curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
-
-        done = bool(
-            omega_magnitude > self.max_ang_velo or
-            self.nsteps >= self.max_episode_steps
-        )
-
+        done = bool(omega_magnitude > self.max_ang_velo or self.nsteps >= self.max_episode_steps)
         reward = 0.0
         if not done:
             angle_reward = np.exp(-1.0 * curr_angle_error)
@@ -273,33 +315,25 @@ class AttitudeControlEnv(gym.Env):
             reward = angle_reward - control_penalty
         elif self.steps_beyond_done is None:
             self.steps_beyond_done = 0
-            if omega_magnitude > self.max_ang_velo:
-                reward = -100.0
-            elif abs(curr_angle_error) < np.deg2rad(1.0): 
-                reward = 100.0
-            else:
-                reward = -50.0
+            if omega_magnitude > self.max_ang_velo: reward = -100.0
+            elif abs(curr_angle_error) < np.deg2rad(1.0): reward = 100.0
+            else: reward = -50.0
         else:
-            if self.steps_beyond_done == 0:
-                logger.warn(
-                    "You are calling 'step()' even though this environment has "
-                    "already returned done = True. You should always call 'reset()' "
-                    "once you receive 'done = True' -- any further steps are "
-                    "undefined behavior."
-                )
+            if self.steps_beyond_done == 0: logger.warn("...")
             self.steps_beyond_done += 1
-
         return self.state, reward, done, False, {}
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.nsteps = 0
         self.sim_time = 0.0
+        
+        # Reset to epoch date
+        current_date = self.sim_epoch + timedelta(seconds=self.sim_time)
 
         # Create a random initial orientation
         goal_aa = randomAxisAngle(self.min_angle_slew, self.max_angle_slew)
         self.q_attitude = axisAngleToQuat(goal_aa)
-
         self.omega = np.array([0., 0., 0.])
         
         # Calculate initial magnetic field for the first state
@@ -307,7 +341,7 @@ class AttitudeControlEnv(gym.Env):
             self.semi_major_axis_m, self.eccentricity, self.inclination_rad, 
             self.raan_rad, self.arg_perigee_rad, self.sim_time
         )
-        B_eci = get_magnetic_field_ECI(pos_eci)
+        B_eci = get_magnetic_field_igrf(pos_eci, current_date)
         q_inertial_to_body = quat_inverse(self.q_attitude)
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
         
@@ -315,22 +349,18 @@ class AttitudeControlEnv(gym.Env):
         self.steps_beyond_done = None
 
         return self.state, {}
-
+    
+# ==============================================================================
 # Test run (to be changed later)
 if __name__ == '__main__':
     env = AttitudeControlEnv()
     obs, info = env.reset()
     print("Initial Observation:", obs)
-    
     total_reward = 0
     for i in range(1000):
         action = env.action_space.sample()
         obs, reward, terminated, truncated, info = env.step(action)
-        done = terminated or truncated
-        total_reward += reward
-        if (i+1) % 100 == 0:
-            print(f"Step: {i+1}, Reward: {reward:.2f}, Total Reward: {total_reward:.2f}")
-        if done:
-            print(f"Episode finished after {i+1} steps.")
-            break
+        done = terminated or truncated; total_reward += reward
+        if (i+1) % 100 == 0: print(f"Step: {i+1}, Reward: {reward:.2f}, Total Reward: {total_reward:.2f}")
+        if done: print(f"Episode finished after {i+1} steps."); break
     env.close()
