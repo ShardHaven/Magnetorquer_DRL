@@ -35,12 +35,12 @@ writer = SummaryWriter(LOG_DIR)
 # ============================
 
 for episode in range(1, EPISODES + 1):
-    state = env.reset()
+    state, info = env.reset()
     episode_reward = 0
 
     for step in range(MAX_STEPS):
         action = agent.select_action(state)
-        next_state, reward, done, _ = env.step(action)
+        next_state, reward, done, _, info = env.step(action)
         agent.replay_buffer.push(state, action, reward, next_state, float(done))
 
         state = next_state
