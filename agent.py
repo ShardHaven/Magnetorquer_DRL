@@ -200,6 +200,7 @@ class ActorCriticAgent:
     def select_action(self, state):
         if isinstance(state, dict):
             state = np.concatenate([np.array(v).flatten() for v in state.values()])
+        # print(state)
         state = torch.FloatTensor(state.reshape(1, -1)).to(self.device)
         action = self.actor(state).cpu().data.numpy().flatten()
         return np.clip(action, -self.max_action, self.max_action)
