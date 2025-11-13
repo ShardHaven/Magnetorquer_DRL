@@ -12,8 +12,8 @@ from agent import ActorCriticAgent
 
 # EPISODES = 500
 # MAX_STEPS = 1000
-EPISODES = 2
-MAX_STEPS = 100
+EPISODES = 50
+MAX_STEPS = 1000
 BATCH_SIZE = 64
 SAVE_INTERVAL = 50
 LOG_DIR = "./runs/adcs_ddpg"
@@ -41,12 +41,15 @@ for episode in range(1, EPISODES + 1):
     for step in range(MAX_STEPS):
         action = agent.select_action(state)
         next_state, reward, done, _, info = env.step(action)
-        agent.replay_buffer.push(state, action, reward, next_state, float(done))
+        if isinstance(agent, DDPGAgent):
+            agent.replay_buffer.push(state, action, reward, next_state, float(done))
+            agent.train(batch_size=BATCH_SIZE)
+
+        elif isinstance(agent, ActorCriticAgent):
+            agent.train_step(state, action, reward, next_state, float(done))
 
         state = next_state
         episode_reward += reward
-
-        agent.train(batch_size=BATCH_SIZE)
 
         if done:
             break
