@@ -230,3 +230,15 @@ class ActorCriticAgent:
         self.actor_optimizer.zero_grad()
         actor_loss.backward()
         self.actor_optimizer.step()
+
+    def save(self, directory="./models", filename="ac_satellite"):
+        if not os.path.exists(directory):
+            os.makedirs(directory)
+        torch.save(self.actor.state_dict(), f"{directory}/{filename}_actor.pth")
+        torch.save(self.critic.state_dict(), f"{directory}/{filename}_critic.pth")
+
+    def load(self, directory="./models", filename="ac_satellite"):
+        self.actor.load_state_dict(torch.load(f"{directory}/{filename}_actor.pth"))
+        self.critic.load_state_dict(torch.load(f"{directory}/{filename}_critic.pth"))
+        self.actor.to(self.device)
+        self.critic.to(self.device)
