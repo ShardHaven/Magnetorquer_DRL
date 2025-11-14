@@ -190,10 +190,9 @@ def _get_igrf_ned(lat_deg, lon_deg, alt_km, date):
     """Gets the IGRF magnetic field vector in NED frame using ppigrf."""
     pd_date = pd.Timestamp(date)
     
-    # ppigrf expects geocentric radius in km. Use mean Earth radius as an approximation.
-    r_km = 6371.2 + alt_km
+    # ppigrf expects geocentric radius in km
     out = ppigrf.igrf(
-        lon=lon_deg, lat=lat_deg, h=r_km, date=pd_date
+        lon=lon_deg, lat=lat_deg, h=alt_km, date=pd_date
     )
     
     return np.squeeze(np.array(out[:3], dtype=float))
@@ -212,13 +211,15 @@ def get_magnetic_field_igrf(pos_eci, date):
 
     # Convert ECI to ECEF (to account for Earth's rotation)
     pos_ecef = eci_to_ecef(pos_eci, gmst_rad)
+
+    # Calculate geocentric radius
+    geocentric_radius_km = np.linalg.norm(pos_ecef)
     
     # Convert ECEF to Geodetic (lat, lon, alt) for IGRF model
     lat, lon, alt_m = ecef_to_geodetic(pos_ecef)
-    alt_km = alt_m / 1000.0
 
     # Call the IGRF model
-    B_ned = _get_igrf_ned(lat, lon, alt_km, date)
+    B_ned = _get_igrf_ned(lat, lon, geocentric_radius_km, date)
     
     # The result is in NED (North, East, Down) frame. Convert it back to ECI.
     lat_rad = np.deg2rad(lat)
@@ -412,6 +413,8 @@ class AttitudeControlEnv(gym.Env):
         B_eci = get_magnetic_field_igrf(pos_eci, current_date)
         q_inertial_to_body = quat_inverse(self.q_attitude)
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
+
+        # Normalize vectors?
         
         self.state = np.concatenate([self.q_attitude, self.omega, self.B_body]).astype(np.float32)
         self.steps_beyond_done = None
