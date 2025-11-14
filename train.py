@@ -12,7 +12,7 @@ from agent import ActorCriticAgent
 
 # EPISODES = 500
 # MAX_STEPS = 1000
-EPISODES = 50
+EPISODES = 5
 MAX_STEPS = 1000
 BATCH_SIZE = 64
 SAVE_INTERVAL = 50
@@ -27,7 +27,7 @@ state_dim = env.observation_space.shape[0]
 action_dim = env.action_space.shape[0]
 max_action = float(env.action_space.high[0])
 
-agent = ActorCriticAgent(state_dim, action_dim, max_action)
+agent = DDPGAgent(state_dim, action_dim, max_action)
 writer = SummaryWriter(LOG_DIR)
 
 # ============================
