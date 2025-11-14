@@ -364,6 +364,7 @@ class AttitudeControlEnv(gym.Env):
         
         self.nsteps += 1
         
+        # Normalize vectors
         omega_normalized = self.omega / self.OMEGA_NORM
         B_normalized = self.B_body / self.B_NORM
 
@@ -371,33 +372,74 @@ class AttitudeControlEnv(gym.Env):
         
         curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
+
+        # Weights for each reward component
+        w_angle = 1
+        w_omega = 0.1
+        w_power = 0.01
+
+        # Reward for being close to the target attitude (higher is better)
+        # Using squared error to penalize larger deviations more heavily
+        reward_angle = np.exp(-w_angle * curr_angle_error**2)
+
+        # Penalty for high angular velocity (damping term)
+        penalty_omega = w_omega * omega_magnitude**2
+
+        # Penalty for power usage (proportional to action squared)
+        penalty_power = w_power * np.linalg.norm(action)**2
+        
+        # 3. Calculate total step reward
+        reward = reward_angle - penalty_omega - penalty_power
+
         done = bool(omega_magnitude > self.max_ang_velo or self.nsteps >= self.max_episode_steps)
-        reward = 0.0
-        if not done:
-            angle_reward = np.exp(-1.0 * curr_angle_error)
-            control_penalty = 0.1 * np.linalg.norm(action)
-            reward = angle_reward - control_penalty
-        elif self.steps_beyond_done is None:
-            self.steps_beyond_done = 0
-            if omega_magnitude > self.max_ang_velo: reward = -100.0
-            elif abs(curr_angle_error) < np.deg2rad(1.0): reward = 100.0
-            else: reward = -50.0
-        else:
-            if self.steps_beyond_done == 0: logger.warn("...")
-            self.steps_beyond_done += 1
+        
+        if done:
+            if self.steps_beyond_done is None:
+                self.steps_beyond_done = 0
+                if omega_magnitude > self.max_ang_velo:
+                    reward = -100.0  # Penalty for instability
+                elif curr_angle_error < np.deg2rad(1.0) and omega_magnitude < np.deg2rad(1.0):
+                    reward = 100.0   # Reward for success
+                else:
+                    reward = -50.0   # Penalty for timing out
+            else:
+                # The agent is trying to step even after the episode has finished
+                if self.steps_beyond_done == 0:
+                    logger.warn(
+                        "You are calling 'step()' even though this "
+                        "environment has already returned done = True. You "
+                        "should always call 'reset()' once you receive "
+                        "'done = True' -- any further steps are undefined "
+                        "behavior."
+                    )
+                self.steps_beyond_done += 1
+                reward = 0.0
         return self.state, reward, done, False, {}
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.nsteps = 0
-        self.sim_time = 0.0
+        
+         # Randomize Initial Angular Velocity (Detumbling)
+        max_initial_omega = 0.1 * self.max_ang_velo
+        self.omega = self.np_random.uniform(low=-max_initial_omega, high=max_initial_omega, size=(3,))
 
-        # Reset J2 orbit parameters
-        self.arg_perigee_rad = self.initial_arg_perigee_rad
-        self.raan_rad = self.initial_raan_rad
-        self.semi_major_axis_m = self.initial_semi_major_axis_m
+        # Randomize Orbital Parameters for Magnetic Field Diversity
+        # Randomize altitude (+/- 50km around nominal 550km)
+        alt_km_rand = 550.0 + self.np_random.uniform(-50.0, 50.0)
+        self.semi_major_axis_m = R_EARTH + alt_km_rand * 1e3
+        
+        # Randomize the orientation of the orbital plane
+        self.raan_rad = self.np_random.uniform(0, 2 * np.pi)
+        
+        # Keep other J2 parameters constant for simplicity
+        self.inclination_rad = self.initial_inclination_rad 
         self.eccentricity = self.initial_eccentricity
-        self.inclination_rad = self.initial_inclination_rad
+        self.arg_perigee_rad = self.np_random.uniform(0, 2 * np.pi)
+
+        # 3. Randomize Starting Position in Orbit
+        orbital_period = 2 * np.pi * np.sqrt(self.semi_major_axis_m**3 / MU_EARTH)
+        self.sim_time = self.np_random.uniform(0, orbital_period)
         
         # Reset to epoch date
         current_date = self.sim_epoch + timedelta(seconds=self.sim_time)
@@ -408,7 +450,6 @@ class AttitudeControlEnv(gym.Env):
         # Create a random initial orientation
         goal_aa = randomAxisAngle(self.min_angle_slew, self.max_angle_slew)
         self.q_attitude = axisAngleToQuat(goal_aa)
-        self.omega = np.array([0., 0., 0.])
         
         # Calculate initial magnetic field for the first state
         pos_eci = keplerian_to_eci(
@@ -419,6 +460,7 @@ class AttitudeControlEnv(gym.Env):
         q_inertial_to_body = quat_inverse(self.q_attitude)
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
 
+        # Normalize vectors
         omega_normalized = self.omega / self.OMEGA_NORM
         B_normalized = self.B_body / self.B_NORM
         
