@@ -342,6 +342,13 @@ class AttitudeControlEnv(gym.Env):
         self.C_d = 2.2  # Coefficient of drag
         self.cross_sectional_area = side_length**2 # 0.1m * 0.1m
         self.cp_cm_offset = np.array([0.0, 0.0, 0.0]) # Assume perfect alignment for simplicity
+
+        # SENSOR PARAMETERS
+        self.gyro_noise_std = np.deg2rad(0.1)  # rad/s, measurement noise
+        self.gyro_bias_std = np.deg2rad(0.01)  # rad/s, initial bias
+        self.gyro_bias_walk_std = np.deg2rad(0.001) # rad/s per sqrt(s), bias drift
+        self.gyro_bias = np.array([0.0, 0.0, 0.0])
+        self.mag_noise_std = 1e-7  # Tesla, measurement noise
         
         # Action space: magnetic dipole moment for each of the 3 axes
         self.action_space = spaces.Box(-1.0, 1.0, (3,), dtype=np.float32)
@@ -400,9 +407,17 @@ class AttitudeControlEnv(gym.Env):
         
         self.nsteps += 1
         
+        bias_walk = self.np_random.normal(scale = self.gyro_bias_walk_std * np.sqrt(dt), size=(3,))
+        self.gyro_bias += bias_walk
+        gyro_noise = self.np_random.normal(scale=self.gyro_noise_std, size=(3,))
+        omega_obs = self.omega + self.gyro_bias + gyro_noise
+
+        mag_noise = self.np_random.normal(scale=self.mag_noise_std, size=(3,))
+        B_obs = self.B_body + mag_noise
+
         # Normalize vectors (expected to be between -1.0 and 1.0)
-        omega_normalized = self.omega / self.OMEGA_NORM
-        B_normalized = self.B_body / self.B_NORM
+        omega_normalized = omega_obs / self.OMEGA_NORM
+        B_normalized = B_obs / self.B_NORM
 
         self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
         
@@ -455,12 +470,15 @@ class AttitudeControlEnv(gym.Env):
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.nsteps = 0
+
+        # Randomize gyro bias
+        self.gyro_bias = self.np_random.normal(scale=self.gyro_bias_std, size=(3,))
         
-         # Randomize Initial Angular Velocity (Detumbling)
+        # Randomize initial angular velocity (detumbling)
         max_initial_omega = 0.1 * self.max_ang_velo
         self.omega = self.np_random.uniform(low=-max_initial_omega, high=max_initial_omega, size=(3,))
 
-        # Randomize Orbital Parameters for Magnetic Field Diversity
+        # Randomize orbital parameters for magnetic field diversity
         # Randomize altitude (+/- 50km around nominal 550km)
         alt_km_rand = 550.0 + self.np_random.uniform(-50.0, 50.0)
         self.semi_major_axis_m = R_EARTH + alt_km_rand * 1e3
@@ -473,7 +491,7 @@ class AttitudeControlEnv(gym.Env):
         self.eccentricity = self.initial_eccentricity
         self.arg_perigee_rad = self.np_random.uniform(0, 2 * np.pi)
 
-        # 3. Randomize Starting Position in Orbit
+        # Randomize starting position in orbit
         orbital_period = 2 * np.pi * np.sqrt(self.semi_major_axis_m**3 / MU_EARTH)
         self.sim_time = self.np_random.uniform(0, orbital_period)
         
@@ -496,9 +514,15 @@ class AttitudeControlEnv(gym.Env):
         q_inertial_to_body = quat_inverse(self.q_attitude)
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
 
+        # Create noisy observations
+        gyro_noise = self.np_random.normal(scale=self.gyro_noise_std, size=(3,))
+        omega_obs = self.omega + self.gyro_bias + gyro_noise
+        mag_noise = self.np_random.normal(scale=self.mag_noise_std, size=(3,))
+        B_body_obs = self.B_body + mag_noise
+
         # Normalize vectors (expected to be between -1.0 and 1.0)
-        omega_normalized = self.omega / self.OMEGA_NORM
-        B_normalized = self.B_body / self.B_NORM
+        omega_normalized = omega_obs / self.OMEGA_NORM
+        B_normalized = B_body_obs / self.B_NORM
         
         self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
         self.steps_beyond_done = None
