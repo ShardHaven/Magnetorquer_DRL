@@ -183,6 +183,30 @@ def get_gravity_gradient_torque(pos_eci, q_attitude, I):
     
     return torque_gg
 
+@jit(nopython=True)
+def get_srp_torque(pos_eci, q_attitude, sun_vector_eci, srp_cp_cm_offset, C_r, area):
+    """Calculates the solar radiation pressure disturbance torque, including eclipse check."""
+    # Eclipse Check: Is the satellite in Earth's shadow?
+    # Project satellite position onto the sun vector. If projection is negative, it's on the night side.
+    proj = np.dot(pos_eci, sun_vector_eci)
+    if proj < 0:
+        # Check if it's within the Earth's cylindrical shadow
+        dist_sq = np.linalg.norm(pos_eci)**2 - proj**2
+        if dist_sq < R_EARTH**2:
+            return np.array([0.0, 0.0, 0.0])  # In eclipse, no SRP torque
+
+    # 2. Calculate SRP force (acts in the direction of the sun vector)
+    force_srp_eci = P_SUN * C_r * area * sun_vector_eci
+    
+    # 3. Rotate force into the body frame
+    q_inertial_to_body = quat_inverse(q_attitude)
+    force_srp_body = quat_rotate(q_inertial_to_body, force_srp_eci)
+    
+    # 4. Calculate torque
+    torque_srp = np.cross(srp_cp_cm_offset, force_srp_body)
+    
+    return torque_srp
+
 # ==============================================================================
 # Magnetic Field Model and Coordinate Transforms
 # ==============================================================================
@@ -281,6 +305,7 @@ R_EARTH = 6371.0e3
 MU_EARTH = 3.986004418e14
 W_EARTH = 7.2921150e-5  # Earth's rotation rate in rad/s
 J2_EARTH = 0.0010826267
+P_SUN = 4.56e-6 # Solar radiation pressure at 1 AU in N/m²
 
 class AttitudeControlEnv(gym.Env):
 
@@ -343,6 +368,12 @@ class AttitudeControlEnv(gym.Env):
         self.cross_sectional_area = side_length**2 # 0.1m * 0.1m
         self.cp_cm_offset = np.array([0.0, 0.0, 0.0]) # Assume perfect alignment for simplicity
 
+        # SRP PARAMETERS
+        self.C_r = 1.4 # Coefficient of reflectivity
+        self.srp_cp_cm_offset = np.array([0.0, 0.0, 0.0]) # Assume perfect alignment for simplicity
+        sun_vec = np.array([1.0, 0.0, 0.0])
+        self.sun_vector_eci = sun_vec / np.linalg.norm(sun_vec)
+
         # SENSOR PARAMETERS
         self.gyro_noise_std = np.deg2rad(0.1)  # rad/s, measurement noise
         self.gyro_bias_std = np.deg2rad(0.01)  # rad/s, initial bias
@@ -381,6 +412,9 @@ class AttitudeControlEnv(gym.Env):
         # Get atmospheric drag torque
         torque_drag = get_atmospheric_drag_torque(pos_eci, vel_eci, self.q_attitude, self.cp_cm_offset, self.C_d, self.cross_sectional_area)
 
+        # Get solar radiation pressure torque
+        torque_srp = get_srp_torque(pos_eci, self.q_attitude, self.sun_vector_eci, self.srp_cp_cm_offset, self.C_r, self.cross_sectional_area)
+
         # Get magnetic field in ECI frame
         B_eci = get_magnetic_field_igrf(pos_eci, current_date)
 
@@ -396,8 +430,7 @@ class AttitudeControlEnv(gym.Env):
         # Calculate torque: tau = M x B
         torque = np.cross(self.actual_dipole, self.B_body)
         
-        torque += torque_gg
-        torque += torque_drag
+        torque += (torque_gg + torque_drag + torque_srp)
 
         # Propagate dynamics
         for _ in range(self.frameskip_num):
