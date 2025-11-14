@@ -316,6 +316,8 @@ class AttitudeControlEnv(gym.Env):
         self.action_space = spaces.Box(-1.0, 1.0, (3,), dtype=np.float32)
         self.max_episode_steps = steps
         self.max_ang_velo = 0.5  # rad/s
+        self.B_NORM = 6.0e-5  # Approximate max magnetic field strength in Tesla
+        self.OMEGA_NORM = self.max_ang_velo
 
         self.steps_beyond_done = None
 
@@ -362,7 +364,10 @@ class AttitudeControlEnv(gym.Env):
         
         self.nsteps += 1
         
-        self.state = np.concatenate([self.q_attitude, self.omega, self.B_body]).astype(np.float32)
+        omega_normalized = self.omega / self.OMEGA_NORM
+        B_normalized = self.B_body / self.B_NORM
+
+        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
         
         curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
@@ -414,9 +419,10 @@ class AttitudeControlEnv(gym.Env):
         q_inertial_to_body = quat_inverse(self.q_attitude)
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
 
-        # Normalize vectors?
+        omega_normalized = self.omega / self.OMEGA_NORM
+        B_normalized = self.B_body / self.B_NORM
         
-        self.state = np.concatenate([self.q_attitude, self.omega, self.B_body]).astype(np.float32)
+        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
         self.steps_beyond_done = None
 
         return self.state, {}
