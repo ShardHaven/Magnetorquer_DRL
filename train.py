@@ -4,49 +4,92 @@ import numpy as np
 from tensorboardX import SummaryWriter
 from simulator_v2 import AttitudeControlEnv
 from agent import DDPGAgent
-from agent import ActorCriticAgent
+import time
+from datetime import datetime
+
+# ==========================================================
+# Exploration Noise Decay Utility
+# ==========================================================
+class OrnsteinUhlenbeckNoise:
+    def __init__(self, mu):
+        self.theta, self.dt, self.sigma = 0.15, 0.01, 0.2
+        self.mu = mu
+        self.x_prev = np.zeros_like(self.mu)
+
+    def __call__(self):
+        x = self.x_prev + self.theta * (self.mu - self.x_prev) * self.dt + \
+                self.sigma * np.sqrt(self.dt) * np.random.normal(size=self.mu.shape)
+        self.x_prev = x
+        return x
+
+class ExplorationNoiseDecay:
+    def __init__(self, start, end, decay_episodes):
+        self.start = start
+        self.end = end
+        self.decay_episodes = decay_episodes
+        self.slope = (end - start) / decay_episodes
+
+    def get_noise(self, episode):
+        if episode < self.decay_episodes:
+            return self.start + self.slope * episode
+        return self.end
 
 # ============================
 # Config
 # ============================
-
-# EPISODES = 500
-# MAX_STEPS = 1000
-EPISODES = 5
+EPISODES = 100
 MAX_STEPS = 1000
-BATCH_SIZE = 64
-SAVE_INTERVAL = 50
-LOG_DIR = "./runs/adcs_ddpg"
+BATCH_SIZE = 128
+SAVE_INTERVAL = 250
+BASE_LOG_DIR = "./runs"
 
 # ============================
 # Setup
 # ============================
-
-env = AttitudeControlEnv()
+env = AttitudeControlEnv(steps=MAX_STEPS)
 state_dim = env.observation_space.shape[0]
 action_dim = env.action_space.shape[0]
 max_action = float(env.action_space.high[0])
 
 agent = DDPGAgent(state_dim, action_dim, max_action)
-writer = SummaryWriter(LOG_DIR)
+
+current_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+run_log_dir = os.path.join(BASE_LOG_DIR, f"adcs_ddpg_{current_time}")
+writer = SummaryWriter(run_log_dir)
+print(f"============================================================")
+print(f"Starting training on device: {agent.device}")
+print(f"TensorBoard log directory: {run_log_dir}")
+print(f"============================================================")
+
+# Initialize exploration noise decay
+noise_scheduler = ExplorationNoiseDecay(start=0.3, end=0.05, decay_episodes=int(EPISODES * 0.75))
 
 # ============================
 # Training Loop
 # ============================
-
 for episode in range(1, EPISODES + 1):
+    start_time = time.time()
     state, info = env.reset()
     episode_reward = 0
+    
+    total_actor_loss = 0
+    total_critic_loss = 0
+    train_steps = 0
 
     for step in range(MAX_STEPS):
-        action = agent.select_action(state)
+        # Get noise level for current episode
+        current_noise = noise_scheduler.get_noise(episode)
+        action = agent.select_action(state, noise_std=current_noise)
+        
         next_state, reward, done, _, info = env.step(action)
-        if isinstance(agent, DDPGAgent):
-            agent.replay_buffer.push(state, action, reward, next_state, float(done))
-            agent.train(batch_size=BATCH_SIZE)
+        
+        agent.replay_buffer.push(state, action, reward, next_state, float(done))
+        actor_loss, critic_loss = agent.train(batch_size=BATCH_SIZE)
 
-        elif isinstance(agent, ActorCriticAgent):
-            agent.train_step(state, action, reward, next_state, float(done))
+        if actor_loss is not None:
+            total_actor_loss += actor_loss
+            total_critic_loss += critic_loss
+            train_steps += 1
 
         state = next_state
         episode_reward += reward
@@ -54,12 +97,25 @@ for episode in range(1, EPISODES + 1):
         if done:
             break
 
-    writer.add_scalar("Episode Reward", episode_reward, episode)
-    print(f"Episode {episode}/{EPISODES} | Reward: {episode_reward:.3f}")
+    end_time = time.time()
+    elapsed_time = end_time - start_time
 
-    # Save model every few episodes
+    writer.add_scalar("Reward/Episode_Reward", episode_reward, episode)
+    writer.add_scalar("Noise/Exploration_Std", current_noise, episode)
+    
+    if train_steps > 0:
+        avg_actor_loss = total_actor_loss / train_steps
+        avg_critic_loss = total_critic_loss / train_steps
+        writer.add_scalar("Loss/Actor", avg_actor_loss, episode)
+        writer.add_scalar("Loss/Critic", avg_critic_loss, episode)
+        print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | ActorLoss: {avg_actor_loss:.4f} | CriticLoss: {avg_critic_loss:.4f} | Time: {elapsed_time:.2f}s")
+    else:
+        print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (Collecting Experience) | Time: {elapsed_time:.2f}s")
+
+
     if episode % SAVE_INTERVAL == 0:
         agent.save(directory="./models", filename=f"ddpg_satellite_ep{episode}")
 
 env.close()
 writer.close()
+print("Training complete.")

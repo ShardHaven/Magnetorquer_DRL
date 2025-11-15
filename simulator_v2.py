@@ -376,8 +376,8 @@ class AttitudeControlEnv(gym.Env):
 
         # Weights for each reward component
         w_angle = 1
-        w_omega = 0.1
-        w_power = 0.01
+        w_omega = 0.01
+        w_power = 0.001
 
         # Reward for being close to the target attitude (higher is better)
         # Using squared error to penalize larger deviations more heavily
