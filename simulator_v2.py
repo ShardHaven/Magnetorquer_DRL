@@ -334,29 +334,33 @@ class AttitudeControlEnv(gym.Env):
             self.raan_rad, self.arg_perigee_rad, self.sim_time
         )
 
-        # Get torque caused by gravity gradient
-        torque_gg = get_gravity_gradient_torque(pos_eci, self.q_attitude, self.I)
-
         B_eci = get_magnetic_field_igrf(pos_eci, current_date)
-
-        # Rotate B-field into satellite's body frame
-        q_inertial_to_body = quat_inverse(self.q_attitude)
-        self.B_body = quat_rotate(q_inertial_to_body, B_eci)
         
         # Agent action is the desired dipole moment, accounting for rememberance
         dipole_moment = self.max_dipole_moment * np.clip(action.astype(np.float64), -1.0, 1.0)
         alpha = self.remanence_factor
         self.actual_dipole = alpha * self.actual_dipole + (1 - alpha) * dipole_moment
 
-        # Calculate torque: tau = M x B
-        torque = np.cross(self.actual_dipole, self.B_body)
-        
-        torque += torque_gg
-
         # Propagate dynamics
         for _ in range(self.frameskip_num):
+            # Update Attitude-dependent vectors
+            q_inertial_to_body = quat_inverse(self.q_attitude)
+            
+            # Rotate B-field into NEW body frame
+            self.B_body = quat_rotate(q_inertial_to_body, B_eci)
+            
+            # Recalculate Gravity Gradient (depends on new attitude)
+            torque_gg = get_gravity_gradient_torque(pos_eci, self.q_attitude, self.I)
+            
+            # Recalculate Magnetic Torque
+            torque_mag = np.cross(self.actual_dipole, self.B_body)
+            
+            # Total Torque
+            total_torque = torque_mag + torque_gg
+            
+            # RK4 Step
             self.omega, self.q_attitude = RK4_omega_quat(
-                self.h, self.omega, self.q_attitude, torque, self.I
+                self.h, self.omega, self.q_attitude, total_torque, self.I
             )
         
         self.nsteps += 1
