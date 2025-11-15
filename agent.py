@@ -129,8 +129,9 @@ class DDPGAgent:
         return np.clip(action, -self.max_action, self.max_action)
 
     def train(self, batch_size=64):
+        # Returns actor_loss, critic_loss
         if len(self.replay_buffer) < batch_size:
-            return
+            return None, None # Return None if not training
 
         state, action, reward, next_state, done = self.replay_buffer.sample(batch_size)
         state, action, reward, next_state, done = (
@@ -167,6 +168,8 @@ class DDPGAgent:
 
         for param, target_param in zip(self.actor.parameters(), self.actor_target.parameters()):
             target_param.data.copy_(self.tau * param.data + (1 - self.tau) * target_param.data)
+            
+        return actor_loss.item(), critic_loss.item()
 
     def save(self, directory="./models", filename="ddpg_satellite"):
         if not os.path.exists(directory):
