@@ -6,6 +6,8 @@ from simulator_v2 import AttitudeControlEnv
 from agent import DDPGAgent
 import time
 from datetime import datetime
+import argparse
+import re
 
 # ==========================================================
 # Exploration Noise Decay Utility
@@ -37,11 +39,17 @@ class ExplorationNoiseDecay:
 # ============================
 # Config
 # ============================
-EPISODES = 100
+EPISODES = 5000
 MAX_STEPS = 1000
 BATCH_SIZE = 128
 SAVE_INTERVAL = 250
 BASE_LOG_DIR = "./runs"
+MODEL_DIR = "./models"
+
+parser = argparse.ArgumentParser(description="Train a DDPG agent for satellite attitude control.")
+parser.add_argument("--load-model", type=str, default=None, help="Path to a saved model file to load (e.g., ddpg_satellite_ep1000).")
+parser.add_argument("--log-dir", type=str, default=None, help="TensorBoard log directory to resume logging to.")
+args = parser.parse_args()
 
 # ============================
 # Setup
@@ -53,8 +61,26 @@ max_action = float(env.action_space.high[0])
 
 agent = DDPGAgent(state_dim, action_dim, max_action)
 
-current_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-run_log_dir = os.path.join(BASE_LOG_DIR, f"adcs_ddpg_{current_time}")
+start_episode = 1
+run_log_dir = args.log_dir
+
+if args.load_model:
+    try:
+        agent.load(directory=MODEL_DIR, filename=args.load_model)
+        match = re.search(r'ep(\d+)', args.load_model)
+        if match:
+            start_episode = int(match.group(1)) + 1
+            print(f"Successfully loaded model '{args.load_model}'. Resuming training from episode {start_episode}.")
+        else:
+            print(f"Loaded model '{args.load_model}', but couldn't determine episode number. Starting from episode 1.")
+    except FileNotFoundError:
+        print(f"Error: Could not find model file at '{os.path.join(MODEL_DIR, args.load_model)}'. Starting a new run.")
+        start_episode = 1
+
+if run_log_dir is None:
+    current_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    run_log_dir = os.path.join(BASE_LOG_DIR, f"adcs_ddpg_{current_time}")
+
 writer = SummaryWriter(run_log_dir)
 print(f"============================================================")
 print(f"Starting training on device: {agent.device}")
@@ -67,7 +93,7 @@ noise_scheduler = ExplorationNoiseDecay(start=0.3, end=0.05, decay_episodes=int(
 # ============================
 # Training Loop
 # ============================
-for episode in range(1, EPISODES + 1):
+for episode in range(start_episode, EPISODES + 1):
     start_time = time.time()
     state, info = env.reset()
     episode_reward = 0
@@ -112,9 +138,8 @@ for episode in range(1, EPISODES + 1):
     else:
         print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (Collecting Experience) | Time: {elapsed_time:.2f}s")
 
-
     if episode % SAVE_INTERVAL == 0:
-        agent.save(directory="./models", filename=f"ddpg_satellite_ep{episode}")
+        agent.save(directory=MODEL_DIR, filename=f"ddpg_satellite_ep{episode}")
 
 env.close()
 writer.close()
