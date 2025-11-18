@@ -362,3 +362,130 @@ class ActorCriticAgent:
         self.critic.load_state_dict(torch.load(f"{directory}/{filename}_critic.pth"))
         self.actor.to(self.device)
         self.critic.to(self.device)
+
+# ==========================================================
+# TD3
+# ==========================================================
+
+class TD3Agent:
+    def __init__(self, state_dim, action_dim, max_action, gamma=0.99, tau=0.005, actor_lr=1e-4, critic_lr=1e-3,
+                 policy_noise=0.2, noise_clip=0.5, policy_freq=2): # <-- TD3 specific hyperparameters
+
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        
+        # Actor networks are the same as DDPG
+        self.actor = Actor(state_dim, action_dim, max_action).to(self.device)
+        self.actor_target = Actor(state_dim, action_dim, max_action).to(self.device)
+        self.actor_target.load_state_dict(self.actor.state_dict())
+        self.actor_optimizer = optim.Adam(self.actor.parameters(), lr=actor_lr)
+
+        self.critic_1 = Critic(state_dim, action_dim).to(self.device)
+        self.critic_1_target = Critic(state_dim, action_dim).to(self.device)
+        self.critic_1_target.load_state_dict(self.critic_1.state_dict())
+        self.critic_1_optimizer = optim.Adam(self.critic_1.parameters(), lr=critic_lr)
+
+        self.critic_2 = Critic(state_dim, action_dim).to(self.device)
+        self.critic_2_target = Critic(state_dim, action_dim).to(self.device)
+        self.critic_2_target.load_state_dict(self.critic_2.state_dict())
+        self.critic_2_optimizer = optim.Adam(self.critic_2.parameters(), lr=critic_lr)
+
+        self.max_action = max_action
+        self.gamma = gamma
+        self.tau = tau
+        
+        self.policy_noise = policy_noise
+        self.noise_clip = noise_clip
+        self.policy_freq = policy_freq
+
+        # The ReplayBuffer can be swapped for PrioritizedReplayBuffer if desired
+        # For simplicity, we'll assume the standard one for now.
+        # Note: The provided PER code would need a slight modification for TD3's twin critics.
+        self.replay_buffer = ReplayBuffer() 
+        self.total_it = 0 # Counter for delayed policy updates
+
+    def select_action(self, state, noise_std=0.1):
+        state = torch.FloatTensor(state.reshape(1, -1)).to(self.device)
+        action = self.actor(state).cpu().data.numpy().flatten()
+        action = action + np.random.normal(0, noise_std * self.max_action, size=len(action))
+        return np.clip(action, -self.max_action, self.max_action)
+
+    def train(self, batch_size=64):
+        self.total_it += 1
+        
+        # Returns actor_loss, critic_loss
+        if len(self.replay_buffer) < batch_size:
+            return None, None 
+
+        state, action, reward, next_state, done = self.replay_buffer.sample(batch_size)
+        state, action, reward, next_state, done = (
+            state.to(self.device),
+            action.to(self.device),
+            reward.to(self.device),
+            next_state.to(self.device),
+            done.to(self.device),
+        )
+
+        with torch.no_grad():
+            noise = (torch.randn_like(action) * self.policy_noise).clamp(-self.noise_clip, self.noise_clip)
+            next_action = (self.actor_target(next_state) + noise).clamp(-self.max_action, self.max_action)
+            
+            # Compute the target Q value from the minimum of the two target critics
+            target_Q1 = self.critic_1_target(next_state, next_action)
+            target_Q2 = self.critic_2_target(next_state, next_action)
+            target_Q = torch.min(target_Q1, target_Q2)
+            target_Q = reward + ((1 - done) * self.gamma * target_Q)
+
+        # Get current Q estimates
+        current_Q1 = self.critic_1(state, action)
+        current_Q2 = self.critic_2(state, action)
+
+        # Compute critic loss
+        critic_1_loss = F.mse_loss(current_Q1, target_Q)
+        critic_2_loss = F.mse_loss(current_Q2, target_Q)
+
+        # Optimize the critics
+        self.critic_1_optimizer.zero_grad()
+        critic_1_loss.backward()
+        self.critic_1_optimizer.step()
+
+        self.critic_2_optimizer.zero_grad()
+        critic_2_loss.backward()
+        self.critic_2_optimizer.step()
+
+        actor_loss = None
+        if self.total_it % self.policy_freq == 0:
+            # Compute actor loss
+            actor_loss = -self.critic_1(state, self.actor(state)).mean()
+
+            # Optimize the actor 
+            self.actor_optimizer.zero_grad()
+            actor_loss.backward()
+            self.actor_optimizer.step()
+
+            # Soft update the network weights
+            for param, target_param in zip(self.actor.parameters(), self.actor_target.parameters()):
+                target_param.data.copy_(self.tau * param.data + (1 - self.tau) * target_param.data)
+
+            for param, target_param in zip(self.critic_1.parameters(), self.critic_1_target.parameters()):
+                target_param.data.copy_(self.tau * param.data + (1 - self.tau) * target_param.data)
+
+            for param, target_param in zip(self.critic_2.parameters(), self.critic_2_target.parameters()):
+                target_param.data.copy_(self.tau * param.data + (1 - self.tau) * target_param.data)
+            
+        return actor_loss.item() if actor_loss else None, critic_1_loss.item()
+
+    def save(self, directory="./models", filename="td3_satellite"):
+        if not os.path.exists(directory):
+            os.makedirs(directory)
+        torch.save(self.actor.state_dict(), f"{directory}/{filename}_actor.pth")
+        torch.save(self.critic_1.state_dict(), f"{directory}/{filename}_critic1.pth")
+        torch.save(self.critic_2.state_dict(), f"{directory}/{filename}_critic2.pth")
+
+    def load(self, directory="./models", filename="td3_satellite"):
+        self.actor.load_state_dict(torch.load(f"{directory}/{filename}_actor.pth"))
+        self.critic_1.load_state_dict(torch.load(f"{directory}/{filename}_critic1.pth"))
+        self.critic_2.load_state_dict(torch.load(f"{directory}/{filename}_critic2.pth"))
+
+        self.actor_target.load_state_dict(self.actor.state_dict())
+        self.critic_1_target.load_state_dict(self.critic_1.state_dict())
+        self.critic_2_target.load_state_dict(self.critic_2.state_dict())
