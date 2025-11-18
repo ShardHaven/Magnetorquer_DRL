@@ -96,7 +96,7 @@ if args.load_model:
 
 if run_log_dir is None:
     current_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    run_log_dir = os.path.join(BASE_LOG_DIR, f"adcs_ddpg_{current_time}")
+    run_log_dir = os.path.join(BASE_LOG_DIR, f"{args.agent}_{current_time}")
 
 writer = SummaryWriter(run_log_dir)
 print(f"============================================================")
