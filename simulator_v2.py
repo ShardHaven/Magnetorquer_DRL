@@ -296,7 +296,7 @@ class AttitudeControlEnv(gym.Env):
         K = (3/2) * J2_EARTH * (R_EARTH**2 / p**2) * n
         
         self.raan_dot = -K * np.cos(i_rad)  # rad/s
-        self.arg_perigee_dot = K * (5/2 * np.sin(i_rad)**2 - 2) # rad/s
+        self.arg_perigee_dot = K * (2 - 5/2 * np.sin(i_rad)**2) # rad/s
 
         # SATELLITE PARAMETERS
         mass = 1.33 # kg
