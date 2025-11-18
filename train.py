@@ -70,13 +70,13 @@ state_dim = env.observation_space.shape[0]
 action_dim = env.action_space.shape[0]
 max_action = float(env.action_space.high[0])
 
-match args.agent.lower():
-    case "actorcritic":
-        agent = ActorCriticAgent(state_dim, action_dim)
-    case "ddpg":
-        agent = DDPGAgent(state_dim, action_dim, max_action)
-    case _:
-        raise ValueError(f"Unknown agent type: {args.agent}")
+agent_type = args.agent.lower()
+if agent_type == "actorcritic":
+    agent = ActorCriticAgent(state_dim, action_dim)
+elif agent_type == "ddpg":
+    agent = DDPGAgent(state_dim, action_dim, max_action)
+else:
+    raise ValueError(f"Unknown agent type: {args.agent}")
 
 start_episode = 1
 run_log_dir = args.log_dir
