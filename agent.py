@@ -103,8 +103,6 @@ class NStepReplayBuffer(ReplayBuffer):
 
     def n_step_handler(self):
         """Get n-step state, action, reward and done for the transition, discard those rewards after done=True"""
-        ############################
-        # YOUR IMPLEMENTATION HERE #
         state, action, _, _ = self.n_step_buffer[0]
         reward = 0.0
         done = False
@@ -116,7 +114,6 @@ class NStepReplayBuffer(ReplayBuffer):
             reward += (self.gamma ** i) * reward_k
             if done_k:
                 done = True
-        ############################
         return state, action, reward, done
 
     def add(self, transition):
@@ -141,11 +138,8 @@ class PrioritizedReplayBuffer(ReplayBuffer):
         """
         Add a new experience to memory, and update it's priority to the max_priority.
         """
-        ############################
-        # YOUR IMPLEMENTATION HERE #
         self.weights[self.idx] = self.max_priority
         super().add(transition)
-        ############################
 
     def sample(self, batch_size):
         """
@@ -155,8 +149,6 @@ class PrioritizedReplayBuffer(ReplayBuffer):
             weights: torch.Tensor (batch_size, ), importance sampling weights for each sample
             sample_idxs: numpy.ndarray (batch_size, ), the indexes of the sample in the buffer
         """
-        ############################
-        # YOUR IMPLEMENTATION HERE #
         priorities_for_sampling = self.weights[:self.size]
         probs = priorities_for_sampling / np.sum(priorities_for_sampling)
         sample_idxs = np.random.choice(self.size, batch_size, p = probs, replace = True)
@@ -171,11 +163,10 @@ class PrioritizedReplayBuffer(ReplayBuffer):
         next_states = self.next_state[sample_idxs].to(self.device)
         dones = self.done[sample_idxs].unsqueeze(1).to(self.device)
         batch = (states, actions, rewards, next_states, dones)
-        ############################
         return batch, weights, sample_idxs
 
     def update_priorities(self, data_idxs, priorities: np.ndarray):
-        priorities = priorities.squeeze() # had to add in this line, not sure if it's right
+        priorities = priorities.squeeze()
         priorities = (priorities + self.eps) ** self.alpha
 
         self.weights[data_idxs] = priorities
@@ -185,22 +176,16 @@ class PrioritizedReplayBuffer(ReplayBuffer):
         return 'PrioritizedReplayBuffer'
 
 
-# Avoid Diamond Inheritance
 class PrioritizedNStepReplayBuffer(PrioritizedReplayBuffer):
     def __init__(self, capacity, eps, alpha, beta, n_step, gamma, state_size, device):
-        ############################
-        # YOUR IMPLEMENTATION HERE #
         super().__init__(capacity, eps, alpha, beta, state_size, device)
         self.n_step = n_step
         self.gamma = gamma
         self.n_step_buffer = deque([], maxlen = n_step)
-        ############################
     def __repr__(self) -> str:
         return f'Prioritized{self.n_step}StepReplayBuffer'
 
     def add(self, transition):
-        ############################
-        # YOUR IMPLEMENTATION HERE #
         state, action, reward, next_state, done = transition
         self.n_step_buffer.append((state, action, reward, done))
         if len(self.n_step_buffer) < self.n_step:
@@ -209,9 +194,7 @@ class PrioritizedNStepReplayBuffer(PrioritizedReplayBuffer):
         n_step_state, n_step_action, n_step_reward, n_step_done = self.n_step_handler()
         n_step_transition = (n_step_state, n_step_action, n_step_reward, next_state, n_step_done)
         super().add(n_step_transition)
-        ############################
 
-    # def the other necessary class methods as your need
     def n_step_handler(self):
         state, action, _, _ = self.n_step_buffer[0]
         reward = 0.0
@@ -225,7 +208,6 @@ class PrioritizedNStepReplayBuffer(PrioritizedReplayBuffer):
             if done_k:
                 done = True
         return state, action, reward, done
-
 
 # ==========================================================
 # DDPG Agent
