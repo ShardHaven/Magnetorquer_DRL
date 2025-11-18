@@ -3,28 +3,15 @@ import torch
 import numpy as np
 from tensorboardX import SummaryWriter
 from simulator_v2 import AttitudeControlEnv
-from agent import DDPGAgent
+from agent import DDPGAgent, ActorCriticAgent, TD3Agent
 import time
 from datetime import datetime
 import argparse
 import re
-from agent import ActorCriticAgent
 
 # ==========================================================
 # Exploration Noise Decay Utility
 # ==========================================================
-class OrnsteinUhlenbeckNoise:
-    def __init__(self, mu):
-        self.theta, self.dt, self.sigma = 0.15, 0.01, 0.2
-        self.mu = mu
-        self.x_prev = np.zeros_like(self.mu)
-
-    def __call__(self):
-        x = self.x_prev + self.theta * (self.mu - self.x_prev) * self.dt + \
-                self.sigma * np.sqrt(self.dt) * np.random.normal(size=self.mu.shape)
-        self.x_prev = x
-        return x
-
 class ExplorationNoiseDecay:
     def __init__(self, start, end, decay_episodes):
         self.start = start
@@ -75,6 +62,8 @@ if agent_type == "actorcritic":
     agent = ActorCriticAgent(state_dim, action_dim)
 elif agent_type == "ddpg":
     agent = DDPGAgent(state_dim, action_dim, max_action)
+elif agent_type == "td3":
+    agent = TD3Agent(state_dim, action_dim, max_action)
 else:
     raise ValueError(f"Unknown agent type: {args.agent}")
 

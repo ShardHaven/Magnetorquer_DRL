@@ -4,6 +4,7 @@ import json
 import random
 import numpy as np
 from collections import deque
+from utils import PrioritizedReplayBuffer
 
 import torch
 import torch.nn as nn
@@ -65,156 +66,13 @@ class Critic(nn.Module):
         x = F.relu(self.fc2(x))
         return self.fc3(x)
 
-
-# ==========================================================
-# Replay Buffer
-# ==========================================================
-
-class ReplayBuffer:
-    def __init__(self, max_size=1e6):
-        self.buffer = deque(maxlen=int(max_size))
-
-    def push(self, state, action, reward, next_state, done):
-        self.buffer.append((state, action, reward, next_state, done))
-
-    def sample(self, batch_size):
-        batch = random.sample(self.buffer, batch_size)
-        state, action, reward, next_state, done = map(np.stack, zip(*batch))
-        return (
-            torch.FloatTensor(state),
-            torch.FloatTensor(action),
-            torch.FloatTensor(reward).unsqueeze(1),
-            torch.FloatTensor(next_state),
-            torch.FloatTensor(done).unsqueeze(1),
-        )
-
-    def __len__(self):
-        return len(self.buffer)
-
-class NStepReplayBuffer(ReplayBuffer):
-    def __init__(self, capacity, n_step, gamma, state_size, device):
-        super().__init__(capacity, state_size, device=device)
-        self.n_step = n_step
-        self.n_step_buffer = deque([], maxlen=n_step)
-        self.gamma = gamma
-
-    def __repr__(self) -> str:
-        return f'{self.n_step}StepReplayBuffer'
-
-    def n_step_handler(self):
-        """Get n-step state, action, reward and done for the transition, discard those rewards after done=True"""
-        state, action, _, _ = self.n_step_buffer[0]
-        reward = 0.0
-        done = False
-
-        for i, transition in enumerate(self.n_step_buffer):
-            _, _, reward_k, done_k = transition
-            if done:
-                break
-            reward += (self.gamma ** i) * reward_k
-            if done_k:
-                done = True
-        return state, action, reward, done
-
-    def add(self, transition):
-        state, action, reward, next_state, done = transition
-        self.n_step_buffer.append((state, action, reward, done))
-        if len(self.n_step_buffer) < self.n_step:
-            return
-        state, action, reward, done = self.n_step_handler()
-        super().add((state, action, reward, next_state, done))
-
-
-class PrioritizedReplayBuffer(ReplayBuffer):
-    def __init__(self, capacity, eps, alpha, beta, state_size, device):
-        self.weights = np.zeros(capacity, dtype=np.float32) # stores weights for importance sampling
-        self.eps = eps  # minimal priority for stability
-        self.alpha = alpha  # determines how much prioritization is used, α = 0 corresponding to the uniform case
-        self.beta = beta  # determines the amount of importance-sampling correction, b = 1 fully compensate for the non-uniform probabilities
-        self.max_priority = eps  # priority for new samples, init as eps
-        super().__init__(capacity, state_size, device=device)
-
-    def add(self, transition):
-        """
-        Add a new experience to memory, and update it's priority to the max_priority.
-        """
-        self.weights[self.idx] = self.max_priority
-        super().add(transition)
-
-    def sample(self, batch_size):
-        """
-        Sample a batch of experiences from the buffer with priority, and calculates the weights used for the correction of bias used in the Q-learning update
-        Returns:
-            batch: a batch of experiences as in the normal replay buffer
-            weights: torch.Tensor (batch_size, ), importance sampling weights for each sample
-            sample_idxs: numpy.ndarray (batch_size, ), the indexes of the sample in the buffer
-        """
-        priorities_for_sampling = self.weights[:self.size]
-        probs = priorities_for_sampling / np.sum(priorities_for_sampling)
-        sample_idxs = np.random.choice(self.size, batch_size, p = probs, replace = True)
-        sample_probs = probs[sample_idxs]
-        weights = (self.size * sample_probs) ** -self.beta
-        weights = weights / np.max(weights)
-        weights = torch.from_numpy(weights).to(self.device).float()
-        
-        states = self.state[sample_idxs].to(self.device)
-        actions = self.action[sample_idxs].to(self.device)
-        rewards = self.reward[sample_idxs].unsqueeze(1).to(self.device)
-        next_states = self.next_state[sample_idxs].to(self.device)
-        dones = self.done[sample_idxs].unsqueeze(1).to(self.device)
-        batch = (states, actions, rewards, next_states, dones)
-        return batch, weights, sample_idxs
-
-    def update_priorities(self, data_idxs, priorities: np.ndarray):
-        priorities = priorities.squeeze()
-        priorities = (priorities + self.eps) ** self.alpha
-
-        self.weights[data_idxs] = priorities
-        self.max_priority = max(self.weights)
-
-    def __repr__(self) -> str:
-        return 'PrioritizedReplayBuffer'
-
-
-class PrioritizedNStepReplayBuffer(PrioritizedReplayBuffer):
-    def __init__(self, capacity, eps, alpha, beta, n_step, gamma, state_size, device):
-        super().__init__(capacity, eps, alpha, beta, state_size, device)
-        self.n_step = n_step
-        self.gamma = gamma
-        self.n_step_buffer = deque([], maxlen = n_step)
-    def __repr__(self) -> str:
-        return f'Prioritized{self.n_step}StepReplayBuffer'
-
-    def add(self, transition):
-        state, action, reward, next_state, done = transition
-        self.n_step_buffer.append((state, action, reward, done))
-        if len(self.n_step_buffer) < self.n_step:
-            return
-        
-        n_step_state, n_step_action, n_step_reward, n_step_done = self.n_step_handler()
-        n_step_transition = (n_step_state, n_step_action, n_step_reward, next_state, n_step_done)
-        super().add(n_step_transition)
-
-    def n_step_handler(self):
-        state, action, _, _ = self.n_step_buffer[0]
-        reward = 0.0
-        done = False
-
-        for i, transition in enumerate(self.n_step_buffer):
-            _, _, reward_k, done_k = transition
-            if done:
-                break
-            reward += (self.gamma ** i) * reward_k
-            if done_k:
-                done = True
-        return state, action, reward, done
-
 # ==========================================================
 # DDPG Agent
 # ==========================================================
 
 class DDPGAgent:
-    def __init__(self, state_dim, action_dim, max_action, gamma=0.99, tau=0.005, actor_lr=1e-4, critic_lr=1e-3):
+    def __init__(self, state_dim, action_dim, max_action, gamma=0.99, tau=0.005, actor_lr=1e-4, critic_lr=1e-3,
+                 buffer_size=int(1e6), per_alpha=0.6, per_beta=0.4):
         self.actor = Actor(state_dim, action_dim, max_action)
         self.actor_target = Actor(state_dim, action_dim, max_action)
         self.actor_target.load_state_dict(self.actor.state_dict())
@@ -230,7 +88,7 @@ class DDPGAgent:
         self.actor_optimizer = optim.Adam(self.actor.parameters(), lr=actor_lr)
         self.critic_optimizer = optim.Adam(self.critic.parameters(), lr=critic_lr)
 
-        self.replay_buffer = ReplayBuffer()
+        self.replay_buffer = PrioritizedReplayBuffer(capacity=buffer_size, alpha=per_alpha, beta=per_beta)
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
@@ -250,13 +108,14 @@ class DDPGAgent:
         if len(self.replay_buffer) < batch_size:
             return None, None # Return None if not training
 
-        state, action, reward, next_state, done = self.replay_buffer.sample(batch_size)
-        state, action, reward, next_state, done = (
+        (state, action, reward, next_state, done), indices, is_weights = self.replay_buffer.sample(batch_size)
+        state, action, reward, next_state, done, is_weights = (
             state.to(self.device),
             action.to(self.device),
             reward.to(self.device),
             next_state.to(self.device),
             done.to(self.device),
+            is_weights.to(self.device)
         )
 
         # Critic loss
@@ -266,11 +125,14 @@ class DDPGAgent:
             target_Q = reward + ((1 - done) * self.gamma * target_Q)
 
         current_Q = self.critic(state, action)
-        critic_loss = F.mse_loss(current_Q, target_Q)
+        td_error = (current_Q - target_Q).abs().detach().cpu().numpy()
+        critic_loss = (is_weights * F.mse_loss(current_Q, target_Q, reduction='none')).mean()
 
         self.critic_optimizer.zero_grad()
         critic_loss.backward()
         self.critic_optimizer.step()
+
+        self.replay_buffer.update_priorities(indices, td_error.flatten())
 
         # Actor loss
         actor_loss = -self.critic(state, self.actor(state)).mean()
@@ -369,7 +231,7 @@ class ActorCriticAgent:
 
 class TD3Agent:
     def __init__(self, state_dim, action_dim, max_action, gamma=0.99, tau=0.005, actor_lr=1e-4, critic_lr=1e-3,
-                 policy_noise=0.2, noise_clip=0.5, policy_freq=2): # <-- TD3 specific hyperparameters
+                 policy_noise=0.2, noise_clip=0.5, policy_freq=2, buffer_size=int(1e6), per_alpha=0.6, per_beta=0.4):
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         
@@ -397,10 +259,7 @@ class TD3Agent:
         self.noise_clip = noise_clip
         self.policy_freq = policy_freq
 
-        # The ReplayBuffer can be swapped for PrioritizedReplayBuffer if desired
-        # For simplicity, we'll assume the standard one for now.
-        # Note: The provided PER code would need a slight modification for TD3's twin critics.
-        self.replay_buffer = ReplayBuffer() 
+        self.replay_buffer = PrioritizedReplayBuffer(capacity=buffer_size, alpha=per_alpha, beta=per_beta)
         self.total_it = 0 # Counter for delayed policy updates
 
     def select_action(self, state, noise_std=0.1):
@@ -416,13 +275,14 @@ class TD3Agent:
         if len(self.replay_buffer) < batch_size:
             return None, None 
 
-        state, action, reward, next_state, done = self.replay_buffer.sample(batch_size)
-        state, action, reward, next_state, done = (
+        (state, action, reward, next_state, done), indices, is_weights = self.replay_buffer.sample(batch_size)
+        state, action, reward, next_state, done, is_weights = (
             state.to(self.device),
             action.to(self.device),
             reward.to(self.device),
             next_state.to(self.device),
             done.to(self.device),
+            is_weights.to(self.device)
         )
 
         with torch.no_grad():
@@ -439,9 +299,10 @@ class TD3Agent:
         current_Q1 = self.critic_1(state, action)
         current_Q2 = self.critic_2(state, action)
 
-        # Compute critic loss
-        critic_1_loss = F.mse_loss(current_Q1, target_Q)
-        critic_2_loss = F.mse_loss(current_Q2, target_Q)
+        # Compute critic losses
+        td_error = (current_Q1 - target_Q).abs().detach().cpu().numpy()
+        critic_1_loss = (is_weights * F.mse_loss(current_Q1, target_Q, reduction='none')).mean()
+        critic_2_loss = (is_weights * F.mse_loss(current_Q2, target_Q, reduction='none')).mean()
 
         # Optimize the critics
         self.critic_1_optimizer.zero_grad()
@@ -451,6 +312,8 @@ class TD3Agent:
         self.critic_2_optimizer.zero_grad()
         critic_2_loss.backward()
         self.critic_2_optimizer.step()
+
+        self.replay_buffer.update_priorities(indices, td_error.flatten())
 
         actor_loss = None
         if self.total_it % self.policy_freq == 0:
