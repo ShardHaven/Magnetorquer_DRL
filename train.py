@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 import argparse
 import re
+from agent import ActorCriticAgent
 
 # ==========================================================
 # Exploration Noise Decay Utility
@@ -39,17 +40,27 @@ class ExplorationNoiseDecay:
 # ============================
 # Config
 # ============================
-EPISODES = 5000
-MAX_STEPS = 1000
-BATCH_SIZE = 128
-SAVE_INTERVAL = 250
-BASE_LOG_DIR = "./runs"
-MODEL_DIR = "./models"
 
 parser = argparse.ArgumentParser(description="Train a DDPG agent for satellite attitude control.")
+parser.add_argument("--agent", type=str, default="ddpg", help="Type of agent to use: ac, ddpg")
 parser.add_argument("--load-model", type=str, default=None, help="Path to a saved model file to load (e.g., ddpg_satellite_ep1000).")
 parser.add_argument("--log-dir", type=str, default=None, help="TensorBoard log directory to resume logging to.")
+parser.add_argument("--episodes", type=int, default=1000, help="Number of training episodes")
+parser.add_argument("--max-steps", type=int, default=200, help="Maximum steps per episode")
+parser.add_argument("--batch-size", type=int, default=128, help="Batch size for training")
+parser.add_argument("--save-interval", type=int, default=250, help="Interval (episodes) to save model")
+parser.add_argument("--base-log-dir", type=str, default="./runs", help="Base directory for TensorBoard logs")
+parser.add_argument("--model_dir", type=str, default="./models", help="Directory to save/load models")
+
 args = parser.parse_args()
+
+EPISODES = args.episodes
+MAX_STEPS = args.max_steps
+BATCH_SIZE = args.batch_size
+SAVE_INTERVAL = args.save_interval
+BASE_LOG_DIR = args.base_log_dir
+MODEL_DIR = args.model_dir
+AGENT = args.agent
 
 # ============================
 # Setup
@@ -59,7 +70,13 @@ state_dim = env.observation_space.shape[0]
 action_dim = env.action_space.shape[0]
 max_action = float(env.action_space.high[0])
 
-agent = DDPGAgent(state_dim, action_dim, max_action)
+match args.agent.lower():
+    case "actorcritic":
+        agent = ActorCriticAgent(state_dim, action_dim)
+    case "ddpg":
+        agent = DDPGAgent(state_dim, action_dim, max_action)
+    case _:
+        raise ValueError(f"Unknown agent type: {args.agent}")
 
 start_episode = 1
 run_log_dir = args.log_dir
