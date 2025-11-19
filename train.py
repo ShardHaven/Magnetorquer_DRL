@@ -145,7 +145,7 @@ for episode in range(start_episode, EPISODES + 1):
         print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (Collecting Experience) | Time: {elapsed_time:.2f}s")
 
     if episode % SAVE_INTERVAL == 0:
-        agent.save(directory=MODEL_DIR, filename=f"ddpg_satellite_ep{episode}")
+        agent.save(directory=MODEL_DIR, filename=f"{agent_type}_satellite_ep{episode}")
 
 env.close()
 writer.close()
