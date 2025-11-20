@@ -4,6 +4,7 @@ import numpy as np
 from tensorboardX import SummaryWriter
 from simulator_v2 import AttitudeControlEnv
 from agent import DDPGAgent, ActorCriticAgent, TD3Agent
+from ppo_agent import PPOAgent
 import time
 from datetime import datetime
 import argparse
@@ -50,6 +51,7 @@ BASE_LOG_DIR = args.base_log_dir
 MODEL_DIR = args.model_dir
 AGENT = args.agent
 MAGNETIC_MODEL = args.magnetic_model
+PPO_UPDATE_TIMESTEPS = MAX_STEPS
 
 # ============================
 # Setup
@@ -66,6 +68,8 @@ elif agent_type == "ddpg":
     agent = DDPGAgent(state_dim, action_dim, max_action)
 elif agent_type == "td3":
     agent = TD3Agent(state_dim, action_dim, max_action)
+elif agent_type == "ppo":
+    agent = PPOAgent(state_dim, action_dim, max_action)
 else:
     raise ValueError(f"Unknown agent type: {args.agent}")
 
@@ -106,45 +110,73 @@ for episode in range(start_episode, EPISODES + 1):
     state, info = env.reset()
     episode_reward = 0
     
-    total_actor_loss = 0
-    total_critic_loss = 0
-    train_steps = 0
+    # ===================================================================================
+    # PPO-SPECIFIC TRAINING LOGIC
+    # ===================================================================================
+    if agent_type == "ppo":
+        for step in range(MAX_STEPS):
+            action = agent.select_action(state) 
+            next_state, reward, done, _, info = env.step(action)
+            
+            # Store reward and done flag in the agent's buffer
+            agent.buffer.rewards.append(reward)
+            agent.buffer.is_terminals.append(done)
+            
+            state = next_state
+            episode_reward += reward
 
-    for step in range(MAX_STEPS):
-        # Get noise level for current episode
-        current_noise = noise_scheduler.get_noise(episode)
-        action = agent.select_action(state, noise_std=current_noise)
+            if done:
+                break
         
-        next_state, reward, done, _, info = env.step(action)
+        # After the episode (or rollout) is complete, update the agent
+        agent.update()
+        print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (PPO Update Performed)")
+
+    # ===================================================================================
+    # OFF-POLICY (TD3, DDPG) TRAINING LOGIC
+    # ===================================================================================
+    else:
+        total_actor_loss = 0
+        total_critic_loss = 0
+        train_steps = 0
         
-        agent.replay_buffer.push(state, action, reward, next_state, float(done))
-        actor_loss, critic_loss = agent.train(batch_size=BATCH_SIZE)
+        for step in range(MAX_STEPS):
+            current_noise = noise_scheduler.get_noise(episode)
+            action = agent.select_action(state, noise_std=current_noise)
+            
+            next_state, reward, done, _, info = env.step(action)
+            agent.replay_buffer.push(state, action, reward, next_state, float(done))
+            actor_loss, critic_loss = agent.train(batch_size=BATCH_SIZE)
 
-        if actor_loss is not None:
-            total_actor_loss += actor_loss
-            total_critic_loss += critic_loss
-            train_steps += 1
+            if actor_loss is not None:
+                total_actor_loss += actor_loss
+                total_critic_loss += critic_loss
+                train_steps += 1
 
-        state = next_state
-        episode_reward += reward
+            state = next_state
+            episode_reward += reward
 
-        if done:
-            break
+            if done:
+                break
+        
+        writer.add_scalar("Noise/Exploration_Std", current_noise, episode)
+        if train_steps > 0:
+            avg_actor_loss = total_actor_loss / train_steps
+            avg_critic_loss = total_critic_loss / train_steps
+            writer.add_scalar("Loss/Actor", avg_actor_loss, episode)
+            writer.add_scalar("Loss/Critic", avg_critic_loss, episode)
+            print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | ActorLoss: {avg_actor_loss:.4f} | CriticLoss: {avg_critic_loss:.4f}")
+        else:
+            print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (Collecting Experience)")
 
+    # ===================================================================================
+    # COMMON LOGIC FOR ALL AGENTS
+    # ===================================================================================
     end_time = time.time()
     elapsed_time = end_time - start_time
-
     writer.add_scalar("Reward/Episode_Reward", episode_reward, episode)
-    writer.add_scalar("Noise/Exploration_Std", current_noise, episode)
-    
-    if train_steps > 0:
-        avg_actor_loss = total_actor_loss / train_steps
-        avg_critic_loss = total_critic_loss / train_steps
-        writer.add_scalar("Loss/Actor", avg_actor_loss, episode)
-        writer.add_scalar("Loss/Critic", avg_critic_loss, episode)
-        print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | ActorLoss: {avg_actor_loss:.4f} | CriticLoss: {avg_critic_loss:.4f} | Time: {elapsed_time:.2f}s")
-    else:
-        print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (Collecting Experience) | Time: {elapsed_time:.2f}s")
+    print(f"                                   | Time: {elapsed_time:.2f}s")
+
 
     if episode % SAVE_INTERVAL == 0:
         agent.save(directory=MODEL_DIR, filename=f"{agent_type}_satellite_ep{episode}")
