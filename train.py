@@ -130,7 +130,7 @@ for episode in range(start_episode, EPISODES + 1):
         
         # After the episode (or rollout) is complete, update the agent
         agent.update()
-        print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (PPO Update Performed)")
+        output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} |"
 
     # ===================================================================================
     # OFF-POLICY (TD3, DDPG) TRAINING LOGIC
@@ -165,9 +165,9 @@ for episode in range(start_episode, EPISODES + 1):
             avg_critic_loss = total_critic_loss / train_steps
             writer.add_scalar("Loss/Actor", avg_actor_loss, episode)
             writer.add_scalar("Loss/Critic", avg_critic_loss, episode)
-            print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | ActorLoss: {avg_actor_loss:.4f} | CriticLoss: {avg_critic_loss:.4f}")
+            output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | ActorLoss: {avg_actor_loss:.4f} | CriticLoss: {avg_critic_loss:.4f}"
         else:
-            print(f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (Collecting Experience)")
+            output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (Collecting Experience)"
 
     # ===================================================================================
     # COMMON LOGIC FOR ALL AGENTS
@@ -175,8 +175,7 @@ for episode in range(start_episode, EPISODES + 1):
     end_time = time.time()
     elapsed_time = end_time - start_time
     writer.add_scalar("Reward/Episode_Reward", episode_reward, episode)
-    print(f"                                   | Time: {elapsed_time:.2f}s")
-
+    print(output + f" | Time: {elapsed_time:.2f}s")
 
     if episode % SAVE_INTERVAL == 0:
         agent.save(directory=MODEL_DIR, filename=f"{agent_type}_satellite_ep{episode}")
