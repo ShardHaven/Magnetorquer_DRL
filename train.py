@@ -38,6 +38,7 @@ parser.add_argument("--batch-size", type=int, default=256, help="Batch size for 
 parser.add_argument("--save-interval", type=int, default=250, help="Interval (episodes) to save model")
 parser.add_argument("--base-log-dir", type=str, default="./runs", help="Base directory for TensorBoard logs")
 parser.add_argument("--model_dir", type=str, default="./models", help="Directory to save/load models")
+parser.add_argument("--magnetic-model", type=str, default="igrf", help="Type of magnetic model to be used. Dipole is faster, igrf is more accurate.")
 
 args = parser.parse_args()
 
@@ -48,11 +49,12 @@ SAVE_INTERVAL = args.save_interval
 BASE_LOG_DIR = args.base_log_dir
 MODEL_DIR = args.model_dir
 AGENT = args.agent
+MAGNETIC_MODEL = args.magnetic_model
 
 # ============================
 # Setup
 # ============================
-env = AttitudeControlEnv(steps=MAX_STEPS)
+env = AttitudeControlEnv(steps=MAX_STEPS, magnetic_model=MAGNETIC_MODEL)
 state_dim = env.observation_space.shape[0]
 action_dim = env.action_space.shape[0]
 max_action = float(env.action_space.high[0])

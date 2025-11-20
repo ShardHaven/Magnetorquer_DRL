@@ -159,6 +159,38 @@ def get_gravity_gradient_torque(pos_eci, q_attitude, I):
 # Magnetic Field Model and Coordinate Transforms
 # ==============================================================================
 
+@jit(nopython=True)
+def tilted_dipole_magnetic_field(r_eci):
+    """
+    Calculates Earth's magnetic field using a simplified tilted dipole model.
+    Fast, but less accurate than IGRF. The vector is returned in the ECI frame.
+    """
+    # Constants for the tilted dipole model (approximate values for the current epoch)
+    B0 = 3.12e-5  # Magnetic field strength at the equator in Tesla
+    R_EARTH = 6371.0e3  # Earth's radius in meters
+    
+    # Location of the North Magnetic Pole in geographic coordinates (approximate)
+    lat_mag_pole = np.deg2rad(80.7) # North latitude
+    lon_mag_pole = np.deg2rad(-72.7) # West longitude
+
+    # The magnetic moment vector 'm' in ECI. For simplicity, we assume
+    # it aligns with the vector pointing from Earth's center to the magnetic pole.
+    m_hat = np.array([
+        np.cos(lat_mag_pole) * np.cos(lon_mag_pole),
+        np.cos(lat_mag_pole) * np.sin(lon_mag_pole),
+        np.sin(lat_mag_pole)
+    ])
+    
+    r_norm = np.linalg.norm(r_eci)
+    r_hat = r_eci / r_norm
+    
+    # Standard dipole magnetic field formula
+    # B = (B0 * R_EARTH**3 / r_norm**3) * (3 * (m_hat.dot(r_hat)) * r_hat - m_hat)
+    term1 = 3 * np.dot(m_hat, r_hat) * r_hat
+    B_eci = (B0 * (R_EARTH**3 / r_norm**3)) * (term1 - m_hat)
+    
+    return B_eci
+
 def eci_to_ecef(r_eci, gmst):
     """Converts ECI coordinates to ECEF coordinates."""
     rot_mat = np.array([
@@ -256,7 +288,9 @@ J2_EARTH = 0.0010826267
 
 class AttitudeControlEnv(gym.Env):
 
-    def __init__(self, steps=500):
+    def __init__(self, steps=500, magnetic_model='igrf'):
+
+        self.magnetic_model = magnetic_model
 
         # SIMULATION TIME PARAMETERS
         self.sim_epoch = datetime(2024, 1, 1, 0, 0, 0) # Set a start date for the simulation
@@ -335,7 +369,12 @@ class AttitudeControlEnv(gym.Env):
             self.raan_rad, self.arg_perigee_rad, self.sim_time
         )
 
-        B_eci = get_magnetic_field_igrf(pos_eci, current_date)
+        if self.magnetic_model == 'igrf':
+            B_eci = get_magnetic_field_igrf(pos_eci, current_date)
+        elif self.magnetic_model == 'dipole':
+            B_eci = tilted_dipole_magnetic_field(pos_eci)
+        else:
+            return ValueError(f"Unknown magnetic model: {self.magnetic_model}")
         
         # Agent action is the desired dipole moment, accounting for rememberance
         dipole_moment = self.max_dipole_moment * np.clip(action.astype(np.float64), -1.0, 1.0)
@@ -458,7 +497,12 @@ class AttitudeControlEnv(gym.Env):
             self.semi_major_axis_m, self.eccentricity, self.inclination_rad, 
             self.raan_rad, self.arg_perigee_rad, self.sim_time
         )
-        B_eci = get_magnetic_field_igrf(pos_eci, current_date)
+        if self.magnetic_model == 'igrf':
+            B_eci = get_magnetic_field_igrf(pos_eci, current_date)
+        elif self.magnetic_model == 'dipole':
+            B_eci = tilted_dipole_magnetic_field(pos_eci)
+        else:
+            return ValueError(f"Unknown magnetic model: {self.magnetic_model}")
         q_inertial_to_body = quat_inverse(self.q_attitude)
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
 
