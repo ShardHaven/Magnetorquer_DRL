@@ -11,7 +11,7 @@ import ppigrf
 import pandas as pd
 
 # ==============================================================================
-# JIT-Compiled Helper Functions (No changes here)
+# JIT-Compiled Helper Functions
 # ==============================================================================
 
 @jit(nopython=True)
@@ -112,6 +112,7 @@ def RK4_omega_quat(h, omega0, q0, torque, I):
 
 @jit(nopython=True)
 def keplerian_to_eci(a, e, i, raan, argp, t):
+    """Converts orbital parameters to ECI coordinate frame."""
     mean_motion = np.sqrt(MU_EARTH / a**3); mean_anomaly = mean_motion * t
     E = mean_anomaly
     for _ in range(8):
@@ -313,7 +314,7 @@ class AttitudeControlEnv(gym.Env):
         self.action_space = spaces.Box(-1.0, 1.0, (3,), dtype=np.float32)
         self.max_episode_steps = steps
         self.max_ang_velo = 0.5  # rad/s
-        self.B_NORM = 6.0e-5  # Approximate max magnetic field strength in Tesla
+        self.B_NORM = 6.0e-5  # Approximate max magnetic field strength of Earth in Tesla
         self.OMEGA_NORM = self.max_ang_velo
 
         self.steps_beyond_done = None
@@ -471,16 +472,73 @@ class AttitudeControlEnv(gym.Env):
         return self.state, {}
     
 # ==============================================================================
-# Test run (to be changed later)
+# Test run (manual performance timing)
+# ==============================================================================
 if __name__ == '__main__':
-    env = AttitudeControlEnv()
-    obs, info = env.reset()
-    print("Initial Observation:", obs)
-    total_reward = 0
-    for i in range(1000):
-        action = env.action_space.sample()
-        obs, reward, terminated, truncated, info = env.step(action)
-        done = terminated or truncated; total_reward += reward
-        if (i+1) % 100 == 0: print(f"Step: {i+1}, Reward: {reward:.2f}, Total Reward: {total_reward:.2f}")
-        if done: print(f"Episode finished after {i+1} steps."); break
-    env.close()
+    import time
+
+    def run_simulation_test_with_timing():
+        """Wraps the simulation logic and adds manual timing for key sections."""
+        env = AttitudeControlEnv()
+        obs, info = env.reset()
+        print("Initial Observation:", obs)
+
+        total_time_igrf = 0.0
+        total_time_dynamics = 0.0
+        
+        num_steps = 500
+        for i in range(num_steps):
+            action = env.action_space.sample()
+
+            # Orbital and Magnetic Field Calculations
+            start_time_igrf = time.perf_counter()
+            
+            dt = env.h * env.frameskip_num
+            env.sim_time += dt
+            current_date = env.sim_epoch + timedelta(seconds=env.sim_time)
+            env.raan_rad = (env.raan_rad + env.raan_dot * dt) % (2 * np.pi)
+            env.arg_perigee_rad = (env.arg_perigee_rad + env.arg_perigee_dot * dt) % (2 * np.pi)
+
+            pos_eci = keplerian_to_eci(
+                env.semi_major_axis_m, env.eccentricity, env.inclination_rad, 
+                env.raan_rad, env.arg_perigee_rad, env.sim_time
+            )
+            B_eci = get_magnetic_field_igrf(pos_eci, current_date)
+            
+            end_time_igrf = time.perf_counter()
+            total_time_igrf += (end_time_igrf - start_time_igrf)
+
+            dipole_moment = env.max_dipole_moment * np.clip(action.astype(np.float64), -1.0, 1.0)
+            alpha = env.remanence_factor
+            env.actual_dipole = alpha * env.actual_dipole + (1 - alpha) * dipole_moment
+
+            # Dynamics Propagation
+            start_time_dynamics = time.perf_counter()
+
+            for _ in range(env.frameskip_num):
+                q_inertial_to_body = quat_inverse(env.q_attitude)
+                B_body = quat_rotate(q_inertial_to_body, B_eci)
+                torque_gg = get_gravity_gradient_torque(pos_eci, env.q_attitude, env.I)
+                torque_mag = np.cross(env.actual_dipole, B_body)
+                total_torque = torque_mag + torque_gg
+                env.omega, env.q_attitude = RK4_omega_quat(
+                    env.h, env.omega, env.q_attitude, total_torque, env.I
+                )
+            
+            end_time_dynamics = time.perf_counter()
+            total_time_dynamics += (end_time_dynamics - start_time_dynamics)
+            if (i + 1) % 100 == 0:
+                print(f"Completed step {i+1}/{num_steps}")
+
+        env.close()
+        
+        total_time = total_time_igrf + total_time_dynamics
+        print("\n--- Performance Analysis Report ---")
+        print(f"Total time for {num_steps} steps: {total_time:.4f} seconds")
+        print("-" * 35)
+        print(f"Time in IGRF Model:      {total_time_igrf:.4f} seconds ({total_time_igrf / total_time * 100:.2f}%)")
+        print(f"Time in Dynamics Loop:   {total_time_dynamics:.4f} seconds ({total_time_dynamics / total_time * 100:.2f}%)")
+        print("-" * 35)
+        print(f"Average time per step: {total_time / num_steps * 1000:.2f} ms")
+
+    run_simulation_test_with_timing()
