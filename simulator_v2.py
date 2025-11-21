@@ -416,76 +416,65 @@ class AttitudeControlEnv(gym.Env):
         curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
 
-        # Weights for each reward component
-        w_angle = 1
-        w_omega = 0.01
-        w_power = 0.001
-
-        # Reward for being close to the target attitude (higher is better)
-        # Using squared error to penalize larger deviations more heavily
-        reward_angle = np.exp(-w_angle * curr_angle_error**2)
-
-        # Penalty for high angular velocity (damping term)
-        penalty_omega = w_omega * omega_magnitude**2
-
-        # Penalty for power usage (proportional to action squared)
-        penalty_power = w_power * np.linalg.norm(action)**2
-        
-        # 3. Calculate total step reward
-        reward = reward_angle - penalty_omega - penalty_power
-
-        done = bool(omega_magnitude > self.max_ang_velo or self.nsteps >= self.max_episode_steps)
-
         # Success conditions
         angle_success_threshold = np.deg2rad(1.0)
         omega_success_threshold = np.deg2rad(1.0)
-
         is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
 
+        # Update Sustained Stability Counter
         if is_stable:
             self.stable_steps_counter += 1
         else:
-            # If stability is lost, the counter resets. The agent must maintain it.
             self.stable_steps_counter = 0
 
+        # Define Terminal (Done) Conditions
         done = bool(
             omega_magnitude > self.max_ang_velo or
             self.stable_steps_counter >= self.required_stable_steps or
             self.nsteps >= self.max_episode_steps
         )
 
-        w_angle = 1.0
-        w_omega = 0.1
+        # Calculate Per-Step Penalties
+        w_angle = 1.0 
+        w_omega = 0.01
         w_power = 0.001
-        living_penalty = 0.1
         
-        # Start with a positive reward only if the agent is in the stable region
-        reward = 1.0 if is_stable else 0.0
+        # Normalize each penalty by its maximum possible value.
+        # Max angle error is pi radians.
+        max_angle_error_sq = np.pi**2
+        penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
+
+        # Max omega is self.max_ang_velo.
+        max_omega_sq = self.max_ang_velo**2
+        penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
+
+        # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
+        max_power_sq = 3.0 
+        penalty_power = w_power * (np.linalg.norm(action)**2 / max_power_sq)
         
-        # Add penalties to guide the agent
-        penalty_angle = w_angle * (curr_angle_error**2)
-        penalty_omega = w_omega * (omega_magnitude**2)
-        penalty_power = w_power * np.linalg.norm(action)**2
-        
-        reward -= (penalty_angle + penalty_omega + penalty_power + living_penalty)
-        
+        living_penalty = 0.01 # Reduced to be a smaller nudge.
+
+        # The agent gets a +1 reward for being stable, otherwise it's penalized.
+        reward = 1.0 if is_stable else -(penalty_angle + penalty_omega + penalty_power + living_penalty)
+
+        # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
+        TERMINAL_REWARD_SCALE = 100.0
+
         if done and self.steps_beyond_done is None:
             self.steps_beyond_done = 0
             
-            # This new logic prioritizes failure conditions over success conditions.
             if omega_magnitude > self.max_ang_velo:
-                # HIGHEST PRIORITY: The satellite is unstable, a clear failure.
-                # Assign a large, scaled penalty.
-                reward = -self.max_episode_steps
+                # Failure penalty is a large, fixed negative value.
+                reward = -TERMINAL_REWARD_SCALE
                 
             elif self.stable_steps_counter >= self.required_stable_steps:
-                # SUCCESS: The agent has held a stable state.
-                # Assign a large bonus proportional to the time remaining.
-                reward = self.max_episode_steps - self.nsteps
+                # Success bonus keeps the incentive for speed, but is scaled.
+                time_bonus = (self.max_episode_steps - self.nsteps) / self.max_episode_steps
+                reward = TERMINAL_REWARD_SCALE * (1 + time_bonus) # e.g., from +100 to +200
                 
             elif self.nsteps >= self.max_episode_steps:
-                # TIMEOUT: The agent ran out of time.
-                reward = -self.max_episode_steps / 2
+                # Timeout penalty is a medium, fixed negative value.
+                reward = -TERMINAL_REWARD_SCALE / 2
         elif done:
             # Handle calls to step() after the episode is already done.
             if self.steps_beyond_done == 0:
