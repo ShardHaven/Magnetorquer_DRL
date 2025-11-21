@@ -291,6 +291,8 @@ class AttitudeControlEnv(gym.Env):
     def __init__(self, steps=500, magnetic_model='igrf'):
 
         self.magnetic_model = magnetic_model
+        self.required_stable_steps = 100
+        self.stable_steps_counter = 0
 
         # SIMULATION TIME PARAMETERS
         self.sim_epoch = datetime(2024, 1, 1, 0, 0, 0) # Set a start date for the simulation
@@ -433,33 +435,74 @@ class AttitudeControlEnv(gym.Env):
         reward = reward_angle - penalty_omega - penalty_power
 
         done = bool(omega_magnitude > self.max_ang_velo or self.nsteps >= self.max_episode_steps)
+
+        # Success conditions
+        angle_success_threshold = np.deg2rad(1.0)
+        omega_success_threshold = np.deg2rad(1.0)
+
+        is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
+
+        if is_stable:
+            self.stable_steps_counter += 1
+        else:
+            # If stability is lost, the counter resets. The agent must maintain it.
+            self.stable_steps_counter = 0
+
+        done = bool(
+            omega_magnitude > self.max_ang_velo or
+            self.stable_steps_counter >= self.required_stable_steps or
+            self.nsteps >= self.max_episode_steps
+        )
+
+        w_angle = 1.0
+        w_omega = 0.1
+        w_power = 0.001
+        living_penalty = 0.1
         
-        if done:
-            if self.steps_beyond_done is None:
-                self.steps_beyond_done = 0
-                if omega_magnitude > self.max_ang_velo:
-                    reward = -100.0  # Penalty for instability
-                elif curr_angle_error < np.deg2rad(1.0) and omega_magnitude < np.deg2rad(1.0):
-                    reward = 100.0   # Reward for success
-                else:
-                    reward = -50.0   # Penalty for timing out
-            else:
-                # The agent is trying to step even after the episode has finished
-                if self.steps_beyond_done == 0:
-                    logger.warn(
-                        "You are calling 'step()' even though this "
+        # Start with a positive reward only if the agent is in the stable region
+        reward = 1.0 if is_stable else 0.0
+        
+        # Add penalties to guide the agent
+        penalty_angle = w_angle * (curr_angle_error**2)
+        penalty_omega = w_omega * (omega_magnitude**2)
+        penalty_power = w_power * np.linalg.norm(action)**2
+        
+        reward -= (penalty_angle + penalty_omega + penalty_power + living_penalty)
+        
+        if done and self.steps_beyond_done is None:
+            self.steps_beyond_done = 0
+            
+            # This new logic prioritizes failure conditions over success conditions.
+            if omega_magnitude > self.max_ang_velo:
+                # HIGHEST PRIORITY: The satellite is unstable, a clear failure.
+                # Assign a large, scaled penalty.
+                reward = -self.max_episode_steps
+                
+            elif self.stable_steps_counter >= self.required_stable_steps:
+                # SUCCESS: The agent has held a stable state.
+                # Assign a large bonus proportional to the time remaining.
+                reward = self.max_episode_steps - self.nsteps
+                
+            elif self.nsteps >= self.max_episode_steps:
+                # TIMEOUT: The agent ran out of time.
+                reward = -self.max_episode_steps / 2
+        elif done:
+            # Handle calls to step() after the episode is already done.
+            if self.steps_beyond_done == 0:
+                logger.warn("You are calling 'step()' even though this "
                         "environment has already returned done = True. You "
                         "should always call 'reset()' once you receive "
                         "'done = True' -- any further steps are undefined "
-                        "behavior."
-                    )
-                self.steps_beyond_done += 1
-                reward = 0.0
+                        "behavior.") 
+            self.steps_beyond_done += 1
+            reward = 0.0
+                
         return self.state, reward, done, False, {}
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.nsteps = 0
+        self.stable_steps_counter = 0
         
          # Randomize Initial Angular Velocity (Detumbling)
         max_initial_omega = 0.1 * self.max_ang_velo
