@@ -288,7 +288,7 @@ J2_EARTH = 0.0010826267
 
 class AttitudeControlEnv(gym.Env):
 
-    def __init__(self, steps=500, magnetic_model='igrf'):
+    def __init__(self, steps=2000, magnetic_model='igrf'):
 
         self.magnetic_model = magnetic_model
         self.required_stable_steps = 100

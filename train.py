@@ -34,7 +34,7 @@ parser.add_argument("--agent", type=str, default="ddpg", help="Type of agent to 
 parser.add_argument("--load-model", type=str, default=None, help="Path to a saved model file to load (e.g., ddpg_satellite_ep1000).")
 parser.add_argument("--log-dir", type=str, default=None, help="TensorBoard log directory to resume logging to.")
 parser.add_argument("--episodes", type=int, default=1000, help="Number of training episodes")
-parser.add_argument("--max-steps", type=int, default=500, help="Maximum steps per episode")
+parser.add_argument("--max-steps", type=int, default=2000, help="Maximum steps per episode")
 parser.add_argument("--batch-size", type=int, default=256, help="Batch size for training")
 parser.add_argument("--save-interval", type=int, default=250, help="Interval (episodes) to save model")
 parser.add_argument("--base-log-dir", type=str, default="./runs", help="Base directory for TensorBoard logs")
