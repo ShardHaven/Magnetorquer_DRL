@@ -413,11 +413,13 @@ class AttitudeControlEnv(gym.Env):
 
         self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
         
+        if self.q_attitude[3] < 0:
+            self.q_attitude = -self.q_attitude
         curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
 
         # Success conditions
-        angle_success_threshold = np.deg2rad(1.0)
+        angle_success_threshold = np.deg2rad(5.0)
         omega_success_threshold = np.deg2rad(1.0)
         is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
 
@@ -442,23 +444,28 @@ class AttitudeControlEnv(gym.Env):
         # Normalize each penalty by its maximum possible value.
         # Max angle error is pi radians.
         max_angle_error_sq = np.pi**2
-        penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
+        # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
+        r_orient = np.exp(-5.0 * curr_angle_error / np.pi)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
-        penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
+        # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
+        r_omega = np.exp(-5.0 * (omega_magnitude / self.max_ang_velo))
 
         # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
         max_power_sq = 3.0 
-        penalty_power = w_power * (np.linalg.norm(action)**2 / max_power_sq)
+        # penalty_power = w_power * (np.linalg.norm(action)**2 / max_power_sq)
+        r_act = -0.1 * (np.linalg.norm(action)**2 / max_power_sq)
         
-        living_penalty = 0.01 # Reduced to be a smaller nudge.
+        # living_penalty = 0.01 # Reduced to be a smaller nudge.
+        r_stable = 2.0 if is_stable else 0.0
 
         # The agent gets a +1 reward for being stable, otherwise it's penalized.
-        reward = 1.0 if is_stable else -(penalty_angle + penalty_omega + penalty_power + living_penalty)
+        # reward = 1.0 if is_stable else -(penalty_angle + penalty_omega + penalty_power + living_penalty)
+        reward = r_orient + r_omega + r_act + r_stable
 
         # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
-        TERMINAL_REWARD_SCALE = 100.0
+        TERMINAL_REWARD_SCALE = 2000
 
         if done and self.steps_beyond_done is None:
             self.steps_beyond_done = 0
