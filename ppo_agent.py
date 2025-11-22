@@ -88,7 +88,7 @@ class ActorCritic(nn.Module):
 
 class PPOAgent:
     def __init__(self, state_dim, action_dim, max_action, actor_lr=3e-4, critic_lr=1e-3, 
-                 gamma=0.99, K_epochs=80, eps_clip=0.2, gae_lambda=0.95):
+                 gamma=0.99, K_epochs=10, eps_clip=0.2, gae_lambda=0.95):
         
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -96,10 +96,10 @@ class PPOAgent:
         self.eps_clip = eps_clip
         self.K_epochs = K_epochs
         self.gae_lambda = gae_lambda
+        self.max_action = max_action
 
         self.buffer = RolloutBuffer()
 
-        # The policy network that gets updated
         self.policy = ActorCritic(state_dim, action_dim, max_action).to(self.device)
         self.optimizer = optim.Adam([
             {'params': self.policy.actor.parameters(), 'lr': actor_lr},
@@ -107,75 +107,97 @@ class PPOAgent:
             {'params': self.policy.action_log_std, 'lr': actor_lr}
         ])
 
-        # The policy network used for collecting data (the "old" policy)
         self.policy_old = ActorCritic(state_dim, action_dim, max_action).to(self.device)
         self.policy_old.load_state_dict(self.policy.state_dict())
 
         self.MseLoss = nn.MSELoss()
 
     def select_action(self, state):
-        """
-        Select an action from the old policy for data collection.
-        This is the method you'll call in your training loop.
-        """
         with torch.no_grad():
-            state = torch.FloatTensor(state).to(self.device)
+            state = torch.FloatTensor(state).unsqueeze(0).to(self.device)
             action, action_logprob = self.policy_old.act(state)
 
-        # Store the transition in the buffer
         self.buffer.states.append(state)
         self.buffer.actions.append(action)
         self.buffer.logprobs.append(action_logprob)
+        self.buffer.is_terminals.append(False)
 
         return action.detach().cpu().numpy().flatten()
 
     def update(self):
-        # Monte Carlo estimate of returns and advantages
-        rewards = []
-        discounted_reward = 0
-        for reward, is_terminal in zip(reversed(self.buffer.rewards), reversed(self.buffer.is_terminals)):
-            if is_terminal:
-                discounted_reward = 0
-            discounted_reward = reward + (self.gamma * discounted_reward)
-            rewards.insert(0, discounted_reward)
-            
-        # Normalizing the rewards
-        rewards = torch.tensor(rewards, dtype=torch.float32).to(self.device)
-        rewards = (rewards - rewards.mean()) / (rewards.std() + 1e-7)
-        rewards = rewards.unsqueeze(1)
-
-        # Convert list to tensor
+        # Convert buffer to tensors
         old_states = torch.squeeze(torch.stack(self.buffer.states, dim=0)).detach().to(self.device)
         old_actions = torch.squeeze(torch.stack(self.buffer.actions, dim=0)).detach().to(self.device)
         old_logprobs = torch.squeeze(torch.stack(self.buffer.logprobs, dim=0)).detach().to(self.device)
+        
+        # Calculate Advantages using GAE (Generalized Advantage Estimation)
+        rewards = self.buffer.rewards
+        is_terminals = self.buffer.is_terminals
+        
+        # Get values for all states in the buffer
+        with torch.no_grad():
+            values = self.policy.critic(old_states).squeeze()
+            next_value = 0 
+            
+        returns = []
+        gae = 0
+        for step in reversed(range(len(rewards))):
+            if is_terminals[step]:
+                next_val = 0
+                gae = 0
+            else:
+                # If we are not at the last step of buffer, use the next recorded value
+                next_val = values[step + 1] if step + 1 < len(rewards) else next_value
+            
+            delta = rewards[step] + self.gamma * next_val - values[step]
+            gae = delta + self.gamma * self.gae_lambda * gae
+            
+            # Return = Advantage + Value
+            returns.insert(0, gae + values[step])
+
+        # Convert to tensor
+        returns = torch.tensor(returns, dtype=torch.float32).to(self.device)
+        
+        # Detach advantages (we don't backprop through target values)
+        advantages = returns - values
+        
+        # Stabilize the policy gradient
+        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-7)
 
         # Optimize policy for K epochs
         for _ in range(self.K_epochs):
-            # Evaluating old actions and values
+            # Evaluate old actions and values
             logprobs, state_values, dist_entropy = self.policy.evaluate(old_states, old_actions)
+            
+            # Squeeze values to match returns
+            state_values = state_values.squeeze()
 
-            # Finding the ratio (pi_theta / pi_theta__old)
-            ratios = torch.exp(logprobs - old_logprobs.detach())
+            # Ratio (pi_theta / pi_theta__old)
+            ratios = torch.exp(logprobs - old_logprobs)
 
-            # Finding Surrogate Loss
-            advantages = rewards - state_values.detach()
+            # Surrogate Loss
             surr1 = ratios * advantages
             surr2 = torch.clamp(ratios, 1-self.eps_clip, 1+self.eps_clip) * advantages
 
-            # Final loss of clipped objective PPO
-            # The 0.5 is for the value loss, 0.01 for entropy bonus
-            loss = -torch.min(surr1, surr2) + 0.5*self.MseLoss(state_values, rewards) - 0.01*dist_entropy
+            # Loss = -PolicyLoss + 0.5*ValueLoss - Entropy
+            loss = -torch.min(surr1, surr2) + 0.5 * self.MseLoss(state_values, returns) - 0.01 * dist_entropy
             
-            # Take gradient step
             self.optimizer.zero_grad()
             loss.mean().backward()
             self.optimizer.step()
             
-        # Copy new weights into old policy
         self.policy_old.load_state_dict(self.policy.state_dict())
-
-        # Clear buffer
         self.buffer.clear()
+
+    def act(self, state):
+        action_mean = self.actor(state) * self.max_action
+        action_std = torch.exp(self.action_log_std)
+        dist = Normal(action_mean, action_std)
+        
+        action = dist.sample()
+        action_logprob = dist.log_prob(action).sum(axis=-1)
+        
+        return action, action_logprob
     
     def save(self, directory="./models", filename="ppo_satellite"):
         if not os.path.exists(directory):
