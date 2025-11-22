@@ -3,7 +3,7 @@ import torch
 import numpy as np
 from tensorboardX import SummaryWriter
 from simulator_v2 import AttitudeControlEnv
-from agent import DDPGAgent, ActorCriticAgent, TD3Agent
+from agent import DDPGAgent, ActorCriticAgent, TD3Agent, SACAgent
 from ppo_agent import PPOAgent
 import time
 from datetime import datetime
@@ -30,7 +30,7 @@ class ExplorationNoiseDecay:
 # ============================
 
 parser = argparse.ArgumentParser(description="Train a DDPG agent for satellite attitude control.")
-parser.add_argument("--agent", type=str, default="ddpg", help="Type of agent to use: ac, ddpg")
+parser.add_argument("--agent", type=str, default="ddpg", help="Type of agent to use: sac, ddpg")
 parser.add_argument("--load-model", type=str, default=None, help="Path to a saved model file to load (e.g., ddpg_satellite_ep1000).")
 parser.add_argument("--log-dir", type=str, default=None, help="TensorBoard log directory to resume logging to.")
 parser.add_argument("--episodes", type=int, default=1000, help="Number of training episodes")
@@ -70,6 +70,8 @@ elif agent_type == "td3":
     agent = TD3Agent(state_dim, action_dim, max_action)
 elif agent_type == "ppo":
     agent = PPOAgent(state_dim, action_dim, max_action)
+elif agent_type == "sac":
+    agent = SACAgent(state_dim, action_dim, max_action)
 else:
     raise ValueError(f"Unknown agent type: {args.agent}")
 

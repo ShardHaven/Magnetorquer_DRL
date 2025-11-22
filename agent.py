@@ -66,6 +66,46 @@ class Critic(nn.Module):
         x = F.relu(self.fc2(x))
         return self.fc3(x)
 
+
+# ==========================================================
+# Gaussian Stochastic Policy
+# ==========================================================
+
+class GaussianPolicy(nn.Module):
+    def __init__(self, state_dim, action_dim, max_action, hidden_dim=256):
+        super(GaussianPolicy, self).__init__()
+        self.fc1 = nn.Linear(state_dim, hidden_dim)
+        self.fc2 = nn.Linear(hidden_dim, hidden_dim)
+
+        self.mean_linear = nn.Linear(hidden_dim, action_dim)
+        self.log_std_linear = nn.Linear(hidden_dim, action_dim)
+
+        self.log_std_min = -20
+        self.log_std_max = 2
+        self.max_action = max_action
+
+    def forward(self, state):
+        x = F.relu(self.fc1(state))
+        x = F.relu(self.fc2(x))
+        mean = self.mean_linear(x)
+        log_std = torch.clamp(self.log_std_linear(x), self.log_std_min, self.log_std_max)
+        return mean, log_std
+
+    def sample(self, state):
+        mean, log_std = self.forward(state)
+        std = log_std.exp()
+        normal = torch.distributions.Normal(mean, std)
+
+        x_t = normal.rsample()
+        y_t = torch.tanh(x_t)
+        action = y_t * self.max_action
+
+        log_prob = normal.log_prob(x_t)
+        log_prob -= torch.log(self.max_action * (1 - y_t.pow(2)) + 1e-6)
+        log_prob = log_prob.sum(dim=1, keepdim=True)
+
+        return action, log_prob
+
 # ==========================================================
 # DDPG Agent
 # ==========================================================
@@ -352,3 +392,137 @@ class TD3Agent:
         self.actor_target.load_state_dict(self.actor.state_dict())
         self.critic_1_target.load_state_dict(self.critic_1.state_dict())
         self.critic_2_target.load_state_dict(self.critic_2.state_dict())
+
+# ==========================================================
+# SAC Agent
+# ==========================================================
+
+class SACAgent:
+    def __init__(
+        self,
+        state_dim,
+        action_dim,
+        max_action,
+        gamma=0.99,
+        tau=0.005,
+        actor_lr=3e-4,
+        critic_lr=3e-4,
+        alpha=0.2,
+        automatic_entropy_tuning=True,
+        buffer_size=int(1e6),
+        per_alpha=0.6,
+        per_beta=0.4,
+    ):
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+        self.state_dim = state_dim
+        self.action_dim = action_dim
+        self.max_action = max_action
+        self.gamma = gamma
+        self.tau = tau
+
+        self.actor = GaussianPolicy(state_dim, action_dim, max_action).to(self.device)
+        self.actor_optimizer = optim.Adam(self.actor.parameters(), lr=actor_lr)
+
+        self.critic_1 = Critic(state_dim, action_dim).to(self.device)
+        self.critic_2 = Critic(state_dim, action_dim).to(self.device)
+        self.critic_1_target = Critic(state_dim, action_dim).to(self.device)
+        self.critic_2_target = Critic(state_dim, action_dim).to(self.device)
+
+        self.critic_1_target.load_state_dict(self.critic_1.state_dict())
+        self.critic_2_target.load_state_dict(self.critic_2.state_dict())
+
+        self.critic_1_optimizer = optim.Adam(self.critic_1.parameters(), lr=critic_lr)
+        self.critic_2_optimizer = optim.Adam(self.critic_2.parameters(), lr=critic_lr)
+
+        self.replay_buffer = PrioritizedReplayBuffer(
+            capacity=buffer_size, alpha=per_alpha, beta=per_beta
+        )
+
+        self.automatic_entropy_tuning = automatic_entropy_tuning
+        if automatic_entropy_tuning:
+            self.target_entropy = -action_dim
+            self.log_alpha = torch.zeros(1, requires_grad=True, device=self.device)
+            self.alpha_optimizer = optim.Adam([self.log_alpha], lr=actor_lr)
+            self.alpha = self.log_alpha.exp()
+        else:
+            self.alpha = torch.tensor(alpha).to(self.device)
+
+    def select_action(self, state, noise_std=None, evaluate=False):
+        state = torch.FloatTensor(state.reshape(1, -1)).to(self.device)
+
+        if evaluate:
+            mean, _ = self.actor.forward(state)
+            action = torch.tanh(mean) * self.max_action
+            return action.detach().cpu().numpy().flatten()
+
+        action, _ = self.actor.sample(state)
+        return action.detach().cpu().numpy().flatten()
+
+    def train(self, batch_size=64):
+        if len(self.replay_buffer) < batch_size:
+            return None, None
+
+        (state, action, reward, next_state, done), indices, is_weights = \
+            self.replay_buffer.sample(batch_size)
+
+        state      = state.to(self.device)
+        action     = action.to(self.device)
+        reward     = reward.to(self.device)
+        next_state = next_state.to(self.device)
+        done       = done.to(self.device)
+        is_weights = is_weights.to(self.device)
+
+        with torch.no_grad():
+            next_action, next_log_pi = self.actor.sample(next_state)
+            q1_next = self.critic_1_target(next_state, next_action)
+            q2_next = self.critic_2_target(next_state, next_action)
+            min_q_next = torch.min(q1_next, q2_next)
+            target_q = reward + (1 - done) * self.gamma * (min_q_next - self.alpha * next_log_pi)
+
+        q1 = self.critic_1(state, action)
+        q2 = self.critic_2(state, action)
+
+        td_error1 = q1 - target_q
+        td_error2 = q2 - target_q
+
+        critic_loss = (
+            is_weights * (td_error1.pow(2) + td_error2.pow(2))
+        ).mean()
+
+        self.critic_1_optimizer.zero_grad()
+        self.critic_2_optimizer.zero_grad()
+        critic_loss.backward()
+        self.critic_1_optimizer.step()
+        self.critic_2_optimizer.step()
+
+        with torch.no_grad():
+            td_error = 0.5 * (td_error1.abs() + td_error2.abs())
+            priorities = td_error.cpu().numpy().flatten() + 1e-6
+        self.replay_buffer.update_priorities(indices, priorities)
+
+        pi, log_pi = self.actor.sample(state)
+        q1_pi = self.critic_1(state, pi)
+        q2_pi = self.critic_2(state, pi)
+        min_q_pi = torch.min(q1_pi, q2_pi)
+
+        actor_loss = (self.alpha * log_pi - min_q_pi).mean()
+
+        self.actor_optimizer.zero_grad()
+        actor_loss.backward()
+        self.actor_optimizer.step()
+
+        if self.automatic_entropy_tuning:
+            alpha_loss = -(self.log_alpha * (log_pi + self.target_entropy).detach()).mean()
+            self.alpha_optimizer.zero_grad()
+            alpha_loss.backward()
+            self.alpha_optimizer.step()
+            self.alpha = self.log_alpha.exp()
+
+        for param, target_param in zip(self.critic_1.parameters(), self.critic_1_target.parameters()):
+            target_param.data.copy_(self.tau * param.data + (1 - self.tau) * target_param.data)
+
+        for param, target_param in zip(self.critic_2.parameters(), self.critic_2_target.parameters()):
+            target_param.data.copy_(self.tau * param.data + (1 - self.tau) * target_param.data)
+
+        return actor_loss.item(), critic_loss.item()
