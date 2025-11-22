@@ -51,7 +51,7 @@ BASE_LOG_DIR = args.base_log_dir
 MODEL_DIR = args.model_dir
 AGENT = args.agent
 MAGNETIC_MODEL = args.magnetic_model
-PPO_UPDATE_TIMESTEPS = MAX_STEPS
+PPO_UPDATE_TIMESTEPS = 2048
 
 # ============================
 # Setup
@@ -114,6 +114,7 @@ for episode in range(start_episode, EPISODES + 1):
     # PPO-SPECIFIC TRAINING LOGIC
     # ===================================================================================
     if agent_type == "ppo":
+        time_step_counter = 0
         for step in range(MAX_STEPS):
             action = agent.select_action(state) 
             action = np.clip(action, -1.0, 1.0)
@@ -123,6 +124,7 @@ for episode in range(start_episode, EPISODES + 1):
             agent.buffer.rewards.append(reward)
             agent.buffer.is_terminals.append(done)
             
+            time_step_counter += 1
             state = next_state
             episode_reward += reward
 
@@ -130,7 +132,8 @@ for episode in range(start_episode, EPISODES + 1):
                 break
         
         # After the episode (or rollout) is complete, update the agent
-        agent.update()
+        if time_step_counter % PPO_UPDATE_TIMESTEPS == 0:
+            agent.update()
         output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} |"
 
     # ===================================================================================

@@ -411,10 +411,10 @@ class AttitudeControlEnv(gym.Env):
         omega_normalized = self.omega / self.OMEGA_NORM
         B_normalized = self.B_body / self.B_NORM
 
-        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
-        
         if self.q_attitude[3] < 0:
             self.q_attitude = -self.q_attitude
+        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
+        
         curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
 
@@ -450,12 +450,12 @@ class AttitudeControlEnv(gym.Env):
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
         # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
-        r_omega = np.exp(-5.0 * (omega_magnitude / self.max_ang_velo))
+        r_omega = 0.1 * np.exp(-5.0 * (omega_magnitude / self.max_ang_velo))
 
         # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
         max_power_sq = 3.0 
         # penalty_power = w_power * (np.linalg.norm(action)**2 / max_power_sq)
-        r_act = -0.1 * (np.linalg.norm(action)**2 / max_power_sq)
+        r_act = -0.01 * (np.linalg.norm(action)**2 / max_power_sq)
         
         # living_penalty = 0.01 # Reduced to be a smaller nudge.
         r_stable = 2.0 if is_stable else 0.0
@@ -477,11 +477,11 @@ class AttitudeControlEnv(gym.Env):
             elif self.stable_steps_counter >= self.required_stable_steps:
                 # Success bonus keeps the incentive for speed, but is scaled.
                 time_bonus = (self.max_episode_steps - self.nsteps) / self.max_episode_steps
-                reward = TERMINAL_REWARD_SCALE * (1 + time_bonus) # e.g., from +100 to +200
+                reward += TERMINAL_REWARD_SCALE * (1 + time_bonus) # e.g., from +100 to +200
                 
             elif self.nsteps >= self.max_episode_steps:
                 # Timeout penalty is a medium, fixed negative value.
-                reward = -TERMINAL_REWARD_SCALE / 2
+                reward += 0
         elif done:
             # Handle calls to step() after the episode is already done.
             if self.steps_beyond_done == 0:
@@ -500,7 +500,7 @@ class AttitudeControlEnv(gym.Env):
         self.nsteps = 0
         self.stable_steps_counter = 0
         
-         # Randomize Initial Angular Velocity (Detumbling)
+        # Randomize Initial Angular Velocity (Detumbling)
         max_initial_omega = 0.1 * self.max_ang_velo
         self.omega = self.np_random.uniform(low=-max_initial_omega, high=max_initial_omega, size=(3,))
 
@@ -549,6 +549,8 @@ class AttitudeControlEnv(gym.Env):
         omega_normalized = self.omega / self.OMEGA_NORM
         B_normalized = self.B_body / self.B_NORM
         
+        if self.q_attitude[3] < 0:
+            self.q_attitude = -self.q_attitude
         self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
         self.steps_beyond_done = None
 
