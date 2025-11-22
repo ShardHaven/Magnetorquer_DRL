@@ -47,7 +47,7 @@ class ActorCritic(nn.Module):
         )
         
         # Action standard deviation
-        self.action_log_std = nn.Parameter(torch.zeros(1, action_dim))
+        self.action_log_std = nn.Parameter(torch.ones(1, action_dim) * -0.7)
 
     def forward(self, state):
         raise NotImplementedError

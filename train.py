@@ -116,6 +116,7 @@ for episode in range(start_episode, EPISODES + 1):
     if agent_type == "ppo":
         for step in range(MAX_STEPS):
             action = agent.select_action(state) 
+            action = np.clip(action, -1.0, 1.0)
             next_state, reward, done, _, info = env.step(action)
             
             # Store reward and done flag in the agent's buffer
