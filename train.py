@@ -107,6 +107,7 @@ noise_scheduler = ExplorationNoiseDecay(start=0.3, end=0.05, decay_episodes=int(
 # ============================
 # Training Loop
 # ============================
+time_step_counter = 0
 for episode in range(start_episode, EPISODES + 1):
     start_time = time.time()
     state, info = env.reset()
@@ -116,7 +117,6 @@ for episode in range(start_episode, EPISODES + 1):
     # PPO-SPECIFIC TRAINING LOGIC
     # ===================================================================================
     if agent_type == "ppo":
-        time_step_counter = 0
         for step in range(MAX_STEPS):
             action = agent.select_action(state) 
             action = np.clip(action, -1.0, 1.0)
