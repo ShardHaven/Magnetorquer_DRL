@@ -477,7 +477,7 @@ class AttitudeControlEnv(gym.Env):
             elif self.stable_steps_counter >= self.required_stable_steps:
                 # Success bonus keeps the incentive for speed, but is scaled.
                 time_bonus = (self.max_episode_steps - self.nsteps) / self.max_episode_steps
-                reward += TERMINAL_REWARD_SCALE * (1 + time_bonus) # e.g., from +100 to +200
+                reward += TERMINAL_REWARD_SCALE * (1 + time_bonus) # e.g., from +2000 to +4000
                 
             elif self.nsteps >= self.max_episode_steps:
                 # Timeout penalty is a medium, fixed negative value.
@@ -501,7 +501,10 @@ class AttitudeControlEnv(gym.Env):
         self.stable_steps_counter = 0
         
         # Randomize Initial Angular Velocity (Detumbling)
-        max_initial_omega = 0.1 * self.max_ang_velo
+        scale = 0.1
+        if options is not None and 'omega_scale' in options:
+            scale = options['omega_scale']
+        max_initial_omega = scale * self.max_ang_velo
         self.omega = self.np_random.uniform(low=-max_initial_omega, high=max_initial_omega, size=(3,))
 
         # Randomize Orbital Parameters for Magnetic Field Diversity

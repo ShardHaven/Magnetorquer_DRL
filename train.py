@@ -110,7 +110,9 @@ noise_scheduler = ExplorationNoiseDecay(start=0.3, end=0.05, decay_episodes=int(
 time_step_counter = 0
 for episode in range(start_episode, EPISODES + 1):
     start_time = time.time()
-    state, info = env.reset()
+    state, info = env.reset(options={
+        'omega_scale': 0.01 + 0.09 * (episode / EPISODES)
+    })
     episode_reward = 0
     
     # ===================================================================================
