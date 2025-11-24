@@ -52,6 +52,7 @@ MODEL_DIR = args.model_dir
 AGENT = args.agent
 MAGNETIC_MODEL = args.magnetic_model
 PPO_UPDATE_TIMESTEPS = 2048
+CURRICULUM_EPISODES = 2000
 
 # ============================
 # Setup
@@ -111,7 +112,7 @@ time_step_counter = 0
 for episode in range(start_episode, EPISODES + 1):
     start_time = time.time()
     state, info = env.reset(options={
-        'omega_scale': 0.01 + 0.09 * (episode / EPISODES)
+        'omega_scale': 0.01 + 0.09 * ((episode / CURRICULUM_EPISODES) ** 2) # quadratic curriculum learning
     })
     episode_reward = 0
     
