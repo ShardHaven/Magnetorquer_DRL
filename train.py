@@ -132,12 +132,13 @@ for episode in range(start_episode, EPISODES + 1):
             state = next_state
             episode_reward += reward
 
+            # After the episode (or rollout) is complete, update the agent
+            if time_step_counter % PPO_UPDATE_TIMESTEPS == 0:
+                agent.update()
+
             if done:
                 break
-        
-        # After the episode (or rollout) is complete, update the agent
-        if time_step_counter % PPO_UPDATE_TIMESTEPS == 0:
-            agent.update()
+
         output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} |"
 
     # ===================================================================================
