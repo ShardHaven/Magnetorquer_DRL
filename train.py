@@ -52,7 +52,7 @@ MODEL_DIR = args.model_dir
 AGENT = args.agent
 MAGNETIC_MODEL = args.magnetic_model
 PPO_UPDATE_TIMESTEPS = 2048
-CURRICULUM_EPISODES = 2000
+CURRICULUM_EPISODES = 10000
 
 # ============================
 # Setup
