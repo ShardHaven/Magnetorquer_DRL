@@ -41,8 +41,6 @@ class ActorCritic(nn.Module):
         )
 
         # ACTOR
-        # Removed the final Tanh. Let the network output raw mean.
-        # Scaled final layer to 0.01 to ensure exploration starts near 0.
         self.actor = nn.Sequential(
             layer_init(nn.Linear(state_dim, 256)),
             nn.Tanh(),
@@ -111,9 +109,10 @@ class PPOAgent:
 
         return action_clamped.cpu().numpy().flatten()
     
-    def store_outcome(self, reward, done):
+    def store_outcome(self, reward, done, truncated):
         self.buffer.rewards.append(reward)
-        self.buffer.is_terminals.append(done)
+        is_terminal = done and not truncated
+        self.buffer.is_terminals.append(is_terminal)
 
     def update(self, next_state, done):
         # 1. Prepare data (Now we move to GPU)

@@ -39,7 +39,8 @@ parser.add_argument("--batch-size", type=int, default=256, help="Batch size for 
 parser.add_argument("--save-interval", type=int, default=250, help="Interval (episodes) to save model")
 parser.add_argument("--base-log-dir", type=str, default="./runs", help="Base directory for TensorBoard logs")
 parser.add_argument("--model_dir", type=str, default="./models", help="Directory to save/load models")
-parser.add_argument("--magnetic-model", type=str, default="igrf", help="Type of magnetic model to be used. Dipole is faster, igrf is more accurate.")
+parser.add_argument("--magnetic-model", type=str, default="dipole", help="Type of magnetic model to be used. Dipole is faster, igrf is more accurate.")
+parser.add_argument("--curriculum", type=str, default="gatekeeping", choices = ["plateau", "gatekeeping"], help="Curriculum learning strategy to use.")
 
 args = parser.parse_args()
 
@@ -52,7 +53,17 @@ MODEL_DIR = args.model_dir
 AGENT = args.agent
 MAGNETIC_MODEL = args.magnetic_model
 PPO_UPDATE_TIMESTEPS = 2048
+
+# Curriculum learning parameters
 CURRICULUM_EPISODES = 10000
+WARMUP_EPISODES = int(0.05 * EPISODES)
+RAMP_EPISODES = int(0.45 * EPISODES)
+PLATEAU_EPISODES = WARMUP_EPISODES + RAMP_EPISODES
+
+gatekeeper_difficulty = 0.01  # Initial difficulty for gatekeeping
+GATEKEEPER_STEP = 0.0005
+GATEKEEPER_DECAY = 0.0001
+SUCCESS_THRESHOLD = 2000  # Reward to consider an episode successful
 
 # ============================
 # Setup
@@ -111,11 +122,22 @@ noise_scheduler = ExplorationNoiseDecay(start=0.3, end=0.05, decay_episodes=int(
 time_step_counter = 0
 for episode in range(start_episode, EPISODES + 1):
     start_time = time.time()
-    curriculum_scale = 0.01 + 0.09 * ((episode / CURRICULUM_EPISODES) ** 2) # quadratic curriculum learning
+    if args.curriculum == "plateau":
+        if episode < WARMUP_EPISODES:
+            curriculum_scale = 0.01  # minimum difficulty
+        elif episode < PLATEAU_EPISODES:
+            curriculum_scale = 0.01 + (0.09 * (episode - WARMUP_EPISODES) / RAMP_EPISODES)  # linear ramp-up
+        else:
+            curriculum_scale = 0.10  # maximum difficulty
+    elif args.curriculum == "gatekeeping":
+        curriculum_scale = gatekeeper_difficulty
+
+    # curriculum_scale = 0.01 + 0.09 * ((episode / CURRICULUM_EPISODES) ** 2) # quadratic curriculum learning
     state, info = env.reset(options={
         'omega_scale': curriculum_scale
     })
     episode_reward = 0
+    success = False
     
     # ===================================================================================
     # PPO-SPECIFIC TRAINING LOGIC
@@ -128,9 +150,9 @@ for episode in range(start_episode, EPISODES + 1):
             action = agent.select_action(state) 
             
             next_state, reward, done, truncated, info = env.step(action)
-            done_bool = done  # True if crashed/target reached, False if timeout
+            done_bool = done and not truncated  # True if crashed/target reached, False if timeout
             
-            agent.store_outcome(reward, done_bool)
+            agent.store_outcome(reward, done, truncated)
             
             time_step_counter += 1
             episode_reward += reward
@@ -194,8 +216,18 @@ for episode in range(start_episode, EPISODES + 1):
     # ===================================================================================
     # COMMON LOGIC FOR ALL AGENTS
     # ===================================================================================
+    if episode_reward > SUCCESS_THRESHOLD:
+        success = True
+
+    if args.curriculum == "gatekeeping":
+        if success:
+            gatekeeper_difficulty = min(0.1, gatekeeper_difficulty + GATEKEEPER_STEP)
+        else:
+            gatekeeper_difficulty = max(0.01, gatekeeper_difficulty - GATEKEEPER_DECAY)
+
     end_time = time.time()
     elapsed_time = end_time - start_time
+    writer.add_scalar("Curriculum/Scale", curriculum_scale, episode)
     writer.add_scalar("Reward/Episode_Reward", episode_reward, episode)
     print(output + f" | Time: {elapsed_time:.2f}s")
 
