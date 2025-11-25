@@ -111,8 +111,9 @@ noise_scheduler = ExplorationNoiseDecay(start=0.3, end=0.05, decay_episodes=int(
 time_step_counter = 0
 for episode in range(start_episode, EPISODES + 1):
     start_time = time.time()
+    curriculum_scale = 0.01 + 0.09 * ((episode / CURRICULUM_EPISODES) ** 2) # quadratic curriculum learning
     state, info = env.reset(options={
-        'omega_scale': 0.01 + 0.09 * ((episode / CURRICULUM_EPISODES) ** 2) # quadratic curriculum learning
+        'omega_scale': curriculum_scale
     })
     episode_reward = 0
     
@@ -120,27 +121,38 @@ for episode in range(start_episode, EPISODES + 1):
     # PPO-SPECIFIC TRAINING LOGIC
     # ===================================================================================
     if agent_type == "ppo":
+        total_ppo_loss = 0
+        ppo_updates = 0
+        
         for step in range(MAX_STEPS):
             action = agent.select_action(state) 
-            action = np.clip(action, -1.0, 1.0)
-            next_state, reward, done, _, info = env.step(action)
             
-            # Store reward and done flag in the agent's buffer
-            agent.buffer.rewards.append(reward)
-            agent.buffer.is_terminals.append(done)
+            next_state, reward, done, truncated, info = env.step(action)
+            done_bool = done  # True if crashed/target reached, False if timeout
+            
+            agent.store_outcome(reward, done_bool)
             
             time_step_counter += 1
-            state = next_state
             episode_reward += reward
 
-            # After the episode (or rollout) is complete, update the agent
+            # Update Check
             if time_step_counter % PPO_UPDATE_TIMESTEPS == 0:
-                agent.update()
+                # pass 'done_bool' (False if truncated) to update so GAE bootstraps
+                metrics = agent.update(next_state, done_bool)
+                
+                # Logging
+                if metrics:
+                    writer.add_scalar("Loss/Total", metrics["loss"], episode)
+                    writer.add_scalar("Loss/Value", metrics["val_loss"], episode)
+                    writer.add_scalar("Loss/Entropy", metrics["entropy"], episode)
+                    total_ppo_loss = metrics["loss"]
 
-            if done:
+            state = next_state
+
+            if done or truncated:
                 break
 
-        output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} |"
+        output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | Loss: {total_ppo_loss:.4f} | Scale: {curriculum_scale:.2f}"
 
     # ===================================================================================
     # OFF-POLICY (TD3, DDPG) TRAINING LOGIC

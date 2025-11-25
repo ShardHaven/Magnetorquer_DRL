@@ -113,7 +113,10 @@ def RK4_omega_quat(h, omega0, q0, torque, I):
 @jit(nopython=True)
 def keplerian_to_eci(a, e, i, raan, argp, t):
     """Converts orbital parameters to ECI coordinate frame."""
-    mean_motion = np.sqrt(MU_EARTH / a**3); mean_anomaly = mean_motion * t
+    n0 = np.sqrt(MU_EARTH / a ** 3)
+    p = a * (1 - e ** 2)
+    mean_motion = n0 * (1 + 1.5 * J2_EARTH * (R_EARTH/p)**2 * (1 - 1.5 * np.sin(i)**2) * (1 - e**2)**0.5)
+    mean_anomaly = mean_motion * t
     E = mean_anomaly
     for _ in range(8):
         f = E - e * np.sin(E) - mean_anomaly; f_prime = 1 - e * np.cos(E)
@@ -472,7 +475,7 @@ class AttitudeControlEnv(gym.Env):
             
             if omega_magnitude > self.max_ang_velo:
                 # Failure penalty is a large, fixed negative value.
-                reward = -TERMINAL_REWARD_SCALE
+                reward += -TERMINAL_REWARD_SCALE
                 
             elif self.stable_steps_counter >= self.required_stable_steps:
                 # Success bonus keeps the incentive for speed, but is scaled.

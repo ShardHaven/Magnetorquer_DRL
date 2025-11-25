@@ -2,10 +2,15 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.distributions import Normal
+from torch.utils.data import BatchSampler, SubsetRandomSampler
 import numpy as np
-import os
 
-# A simple buffer to store the trajectory data for one PPO update cycle.
+# Helper for proper initialization
+def layer_init(layer, std=np.sqrt(2), bias_const=0.0):
+    torch.nn.init.orthogonal_(layer.weight, std)
+    torch.nn.init.constant_(layer.bias, bias_const)
+    return layer
+
 class RolloutBuffer:
     def __init__(self):
         self.actions = []
@@ -24,59 +29,47 @@ class RolloutBuffer:
 class ActorCritic(nn.Module):
     def __init__(self, state_dim, action_dim, max_action):
         super(ActorCritic, self).__init__()
-        
         self.max_action = max_action
 
-        # Actor Network
-        self.actor = nn.Sequential(
-            nn.Linear(state_dim, 256),
-            nn.ReLU(),
-            nn.Linear(256, 256),
-            nn.ReLU(),
-            nn.Linear(256, action_dim),
-            nn.Tanh()  # Tanh activation to keep action means between -1 and 1
-        )
-        
-        # Critic Network
+        # CRITIC
         self.critic = nn.Sequential(
-            nn.Linear(state_dim, 256),
-            nn.ReLU(),
-            nn.Linear(256, 256),
-            nn.ReLU(),
-            nn.Linear(256, 1)
+            layer_init(nn.Linear(state_dim, 256)),
+            nn.Tanh(),
+            layer_init(nn.Linear(256, 256)),
+            nn.Tanh(),
+            layer_init(nn.Linear(256, 1), std=1.0)
+        )
+
+        # ACTOR
+        # Removed the final Tanh. Let the network output raw mean.
+        # Scaled final layer to 0.01 to ensure exploration starts near 0.
+        self.actor = nn.Sequential(
+            layer_init(nn.Linear(state_dim, 256)),
+            nn.Tanh(),
+            layer_init(nn.Linear(256, 256)),
+            nn.Tanh(),
+            layer_init(nn.Linear(256, action_dim), std=0.01) 
         )
         
-        # Action standard deviation
-        self.action_log_std = nn.Parameter(torch.ones(1, action_dim) * -0.7)
-
-    def forward(self, state):
-        raise NotImplementedError
+        # Learnable std deviation
+        self.action_log_std = nn.Parameter(torch.zeros(1, action_dim) - 0.5)
 
     def act(self, state):
-        """
-        Given a state, this function returns an action sampled from the policy distribution,
-        along with its log probability.
-        """
-        action_mean = self.actor(state) * self.max_action
-        
+        action_mean = self.actor(state)
         action_std = torch.exp(self.action_log_std)
         dist = Normal(action_mean, action_std)
         
-        action = dist.sample()
-        action_logprob = dist.log_prob(action).sum(axis=-1)
+        action_raw = dist.sample()
+        action_logprob = dist.log_prob(action_raw).sum(axis=-1)
         
-        # Clip the action to be within the valid range
-        action = torch.clamp(action, -self.max_action, self.max_action)
+        # Simple clamping for the environment
+        # Note: Some implementations use TanhNormal, but this is standard for "vanilla" PPO
+        action_clamped = torch.clamp(action_raw, -1.0, 1.0) * self.max_action
 
-        return action, action_logprob
+        return action_clamped, action_raw, action_logprob
 
     def evaluate(self, state, action):
-        """
-        Given a state and action, this function returns the action's log probability
-        under the current policy, the state's value, and the distribution's entropy.
-        """
-        action_mean = self.actor(state) * self.max_action
-
+        action_mean = self.actor(state)
         action_std = torch.exp(self.action_log_std.expand_as(action_mean))
         dist = Normal(action_mean, action_std)
         
@@ -87,123 +80,134 @@ class ActorCritic(nn.Module):
         return action_logprobs, state_values, dist_entropy
 
 class PPOAgent:
-    def __init__(self, state_dim, action_dim, max_action, actor_lr=3e-4, critic_lr=1e-3, 
-                 gamma=0.99, K_epochs=10, eps_clip=0.2, gae_lambda=0.95):
-        
+    def __init__(self, state_dim, action_dim, max_action, lr=3e-4, gamma=0.99, K_epochs=10, eps_clip=0.2, batch_size=64):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
         self.gamma = gamma
         self.eps_clip = eps_clip
         self.K_epochs = K_epochs
-        self.gae_lambda = gae_lambda
-        self.max_action = max_action
-
+        self.gae_lambda = 0.95
+        self.batch_size = batch_size
+        
         self.buffer = RolloutBuffer()
 
         self.policy = ActorCritic(state_dim, action_dim, max_action).to(self.device)
-        self.optimizer = optim.Adam([
-            {'params': self.policy.actor.parameters(), 'lr': actor_lr},
-            {'params': self.policy.critic.parameters(), 'lr': critic_lr},
-            {'params': self.policy.action_log_std, 'lr': actor_lr}
-        ])
+        self.optimizer = optim.Adam(self.policy.parameters(), lr=lr, eps=1e-5)
 
         self.policy_old = ActorCritic(state_dim, action_dim, max_action).to(self.device)
         self.policy_old.load_state_dict(self.policy.state_dict())
-
+        
         self.MseLoss = nn.MSELoss()
 
     def select_action(self, state):
         with torch.no_grad():
-            state = torch.FloatTensor(state).unsqueeze(0).to(self.device)
-            action, action_logprob = self.policy_old.act(state)
+            # State to tensor, but keep result on CPU for buffer
+            state_t = torch.FloatTensor(state).unsqueeze(0).to(self.device)
+            action_clamped, action_raw, action_logprob = self.policy_old.act(state_t)
 
-        self.buffer.states.append(state)
-        self.buffer.actions.append(action)
-        self.buffer.logprobs.append(action_logprob)
-        self.buffer.is_terminals.append(False)
+        # Store CPU tensors/numpy to save VRAM
+        self.buffer.states.append(torch.FloatTensor(state)) 
+        self.buffer.actions.append(action_raw.cpu().squeeze())
+        self.buffer.logprobs.append(action_logprob.cpu().squeeze())
 
-        return action.detach().cpu().numpy().flatten()
+        return action_clamped.cpu().numpy().flatten()
+    
+    def store_outcome(self, reward, done):
+        self.buffer.rewards.append(reward)
+        self.buffer.is_terminals.append(done)
 
-    def update(self):
-        # Convert buffer to tensors
-        old_states = torch.squeeze(torch.stack(self.buffer.states, dim=0)).detach().to(self.device)
-        old_actions = torch.squeeze(torch.stack(self.buffer.actions, dim=0)).detach().to(self.device)
-        old_logprobs = torch.squeeze(torch.stack(self.buffer.logprobs, dim=0)).detach().to(self.device)
+    def update(self, next_state, done):
+        # 1. Prepare data (Now we move to GPU)
+        old_states = torch.stack(self.buffer.states, dim=0).to(self.device)
+        old_actions = torch.stack(self.buffer.actions, dim=0).to(self.device)
+        old_logprobs = torch.stack(self.buffer.logprobs, dim=0).to(self.device)
         
-        # Calculate Advantages using GAE (Generalized Advantage Estimation)
-        rewards = self.buffer.rewards
-        is_terminals = self.buffer.is_terminals
+        rewards = np.array(self.buffer.rewards)
+        is_terminals = np.array(self.buffer.is_terminals)
         
-        # Get values for all states in the buffer
+        # 2. GAE Calculation
         with torch.no_grad():
-            values = self.policy.critic(old_states).squeeze()
-            next_value = 0 
-            
-        returns = []
+            values = self.policy.critic(old_states).squeeze().cpu().numpy()
+            next_state_tensor = torch.FloatTensor(next_state).unsqueeze(0).to(self.device)
+            next_value = self.policy.critic(next_state_tensor).squeeze().item()
+
+        returns = np.zeros_like(rewards)
+        advantages = np.zeros_like(rewards)
+        
         gae = 0
         for step in reversed(range(len(rewards))):
-            if is_terminals[step]:
-                next_val = 0
-                gae = 0
+            if step == len(rewards) - 1:
+                next_non_terminal = 1.0 - float(done) # External done flag for the very last step
+                next_val = next_value
             else:
-                # If we are not at the last step of buffer, use the next recorded value
-                next_val = values[step + 1] if step + 1 < len(rewards) else next_value
-            
-            delta = rewards[step] + self.gamma * next_val - values[step]
-            gae = delta + self.gamma * self.gae_lambda * gae
-            
-            # Return = Advantage + Value
-            returns.insert(0, gae + values[step])
+                next_non_terminal = 1.0 - float(is_terminals[step])
+                next_val = values[step + 1]
 
-        # Convert to tensor
+            delta = rewards[step] + self.gamma * next_val * next_non_terminal - values[step]
+            gae = delta + self.gamma * self.gae_lambda * next_non_terminal * gae
+            advantages[step] = gae
+            returns[step] = gae + values[step]
+
         returns = torch.tensor(returns, dtype=torch.float32).to(self.device)
+        advantages = torch.tensor(advantages, dtype=torch.float32).to(self.device)
         
-        # Detach advantages (we don't backprop through target values)
-        advantages = returns - values
-        
-        # Stabilize the policy gradient
-        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-7)
+        # Normalize advantages
+        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
 
-        # Optimize policy for K epochs
+        # 3. Optimization
+        dataset_size = len(old_states)
+
+        avg_loss = 0
+        avg_val_loss = 0
+        avg_entr_loss = 0
+        
         for _ in range(self.K_epochs):
-            # Evaluate old actions and values
-            logprobs, state_values, dist_entropy = self.policy.evaluate(old_states, old_actions)
-            
-            # Squeeze values to match returns
-            state_values = state_values.squeeze()
+            sampler = BatchSampler(SubsetRandomSampler(range(dataset_size)), self.batch_size, drop_last=False)
 
-            # Ratio (pi_theta / pi_theta__old)
-            ratios = torch.exp(logprobs - old_logprobs)
+            for indices in sampler:
+                mb_states = old_states[indices]
+                mb_actions = old_actions[indices]
+                mb_old_logprobs = old_logprobs[indices]
+                mb_returns = returns[indices]
+                mb_advantages = advantages[indices]
+                
+                logprobs, state_values, dist_entropy = self.policy.evaluate(mb_states, mb_actions)
+                state_values = state_values.squeeze()
+                
+                # Ratio
+                ratios = torch.exp(logprobs - mb_old_logprobs)
 
-            # Surrogate Loss
-            surr1 = ratios * advantages
-            surr2 = torch.clamp(ratios, 1-self.eps_clip, 1+self.eps_clip) * advantages
+                # Surrogate Loss
+                surr1 = ratios * mb_advantages
+                surr2 = torch.clamp(ratios, 1-self.eps_clip, 1+self.eps_clip) * mb_advantages
 
-            # Loss = -PolicyLoss + 0.5*ValueLoss - Entropy
-            loss = -torch.min(surr1, surr2) + 0.5 * self.MseLoss(state_values, returns) - 0.01 * dist_entropy
-            
-            self.optimizer.zero_grad()
-            loss.mean().backward()
-            self.optimizer.step()
+                # Value function loss (Vanilla MSE)
+                # Note: Some implementations clip value loss too, but MSE is fine for basic PPO
+                loss_value = self.MseLoss(state_values, mb_returns)
+
+                # Entropy loss
+                loss_entropy = dist_entropy.mean()
+
+                # Total Loss
+                loss = -torch.min(surr1, surr2).mean() + 0.5 * loss_value - 0.01 * loss_entropy
+
+                avg_loss += loss.item()
+                avg_val_loss += loss_value.item()
+                avg_entr_loss += loss_entropy.item()
+                
+                self.optimizer.zero_grad()
+                loss.backward()
+                
+                # Gradient Clipping (Global Norm) - Essential for stability
+                nn.utils.clip_grad_norm_(self.policy.parameters(), 0.5)
+                
+                self.optimizer.step()
             
         self.policy_old.load_state_dict(self.policy.state_dict())
         self.buffer.clear()
 
-    def act(self, state):
-        action_mean = self.actor(state) * self.max_action
-        action_std = torch.exp(self.action_log_std)
-        dist = Normal(action_mean, action_std)
-        
-        action = dist.sample()
-        action_logprob = dist.log_prob(action).sum(axis=-1)
-        
-        return action, action_logprob
-    
-    def save(self, directory="./models", filename="ppo_satellite"):
-        if not os.path.exists(directory):
-            os.makedirs(directory)
-        torch.save(self.policy_old.state_dict(), f'{directory}/{filename}.pth')
-
-    def load(self, directory="./models", filename="ppo_satellite"):
-        self.policy_old.load_state_dict(torch.load(f'{directory}/{filename}.pth', map_location=self.device))
-        self.policy.load_state_dict(torch.load(f'{directory}/{filename}.pth', map_location=self.device))
+        n_updates = self.K_epochs * (dataset_size / self.batch_size)
+        return {
+            "loss": avg_loss / n_updates,
+            "val_loss": avg_val_loss / n_updates,
+            "entropy": avg_entr_loss / n_updates
+        }
