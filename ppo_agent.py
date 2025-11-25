@@ -4,6 +4,7 @@ import torch.optim as optim
 from torch.distributions import Normal
 from torch.utils.data import BatchSampler, SubsetRandomSampler
 import numpy as np
+import os
 
 # Helper for proper initialization
 def layer_init(layer, std=np.sqrt(2), bias_const=0.0):
@@ -210,3 +211,12 @@ class PPOAgent:
             "val_loss": avg_val_loss / n_updates,
             "entropy": avg_entr_loss / n_updates
         }
+    
+    def save(self, directory="./models", filename="ppo_satellite"):
+        if not os.path.exists(directory):
+            os.makedirs(directory)
+        torch.save(self.policy_old.state_dict(), f'{directory}/{filename}.pth')
+
+    def load(self, directory="./models", filename="ppo_satellite"):
+        self.policy_old.load_state_dict(torch.load(f'{directory}/{filename}.pth', map_location=self.device))
+        self.policy.load_state_dict(torch.load(f'{directory}/{filename}.pth', map_location=self.device))
