@@ -291,7 +291,7 @@ J2_EARTH = 0.0010826267
 
 class AttitudeControlEnv(gym.Env):
 
-    def __init__(self, steps=2000, magnetic_model='igrf'):
+    def __init__(self, steps=2000, magnetic_model='dipole'):
 
         self.magnetic_model = magnetic_model
         self.required_stable_steps = 100
@@ -452,7 +452,7 @@ class AttitudeControlEnv(gym.Env):
         # Max angle error is pi radians.
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
-        r_orient = np.exp(-10.0 * curr_angle_error / np.pi)
+        r_orient = np.exp(-5.0 * curr_angle_error / np.pi)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
@@ -483,7 +483,7 @@ class AttitudeControlEnv(gym.Env):
             elif self.stable_steps_counter >= self.required_stable_steps:
                 # Success bonus keeps the incentive for speed, but is scaled.
                 time_bonus = self.max_episode_steps - self.nsteps
-                reward += TERMINAL_REWARD_SCALE + 7.0 * time_bonus
+                reward += TERMINAL_REWARD_SCALE + 7.0 * time_bonus # finishing fast gives higher reward than continuing
                 
             elif self.nsteps >= self.max_episode_steps:
                 # Timeout penalty is a medium, fixed negative value.
