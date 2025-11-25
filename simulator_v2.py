@@ -346,7 +346,7 @@ class AttitudeControlEnv(gym.Env):
 
         # MAGNETORQUER PARAMETERS
         self.max_dipole_moment = 1.0 # A·m²
-        self.remanence_factor = 0.95
+        self.remanence_factor = 0.9 # ~10 second lag time
         self.actual_dipole = np.array([0., 0., 0.])
         
         # Action space: magnetic dipole moment for each of the 3 axes
@@ -426,9 +426,13 @@ class AttitudeControlEnv(gym.Env):
         omega_success_threshold = np.deg2rad(1.0)
         is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
 
+        # Snowballing reward structure
+        r_stable = 0.0
         # Update Sustained Stability Counter
         if is_stable:
             self.stable_steps_counter += 1
+            progress = self.stable_steps_counter / self.required_stable_steps
+            r_stable = 0.5 + 5.0 * progress
         else:
             self.stable_steps_counter = 0
 
@@ -448,7 +452,7 @@ class AttitudeControlEnv(gym.Env):
         # Max angle error is pi radians.
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
-        r_orient = np.exp(-5.0 * curr_angle_error / np.pi)
+        r_orient = np.exp(-10.0 * curr_angle_error / np.pi)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
@@ -459,16 +463,15 @@ class AttitudeControlEnv(gym.Env):
         max_power_sq = 3.0 
         # penalty_power = w_power * (np.linalg.norm(action)**2 / max_power_sq)
         r_act = -0.01 * (np.linalg.norm(action)**2 / max_power_sq)
-        
-        # living_penalty = 0.01 # Reduced to be a smaller nudge.
-        r_stable = 2.0 if is_stable else 0.0
 
         # The agent gets a +1 reward for being stable, otherwise it's penalized.
         # reward = 1.0 if is_stable else -(penalty_angle + penalty_omega + penalty_power + living_penalty)
         reward = r_orient + r_omega + r_act + r_stable
 
         # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
-        TERMINAL_REWARD_SCALE = 2000
+        TERMINAL_REWARD_SCALE = 100
+
+        truncated = False
 
         if done and self.steps_beyond_done is None:
             self.steps_beyond_done = 0
@@ -479,11 +482,12 @@ class AttitudeControlEnv(gym.Env):
                 
             elif self.stable_steps_counter >= self.required_stable_steps:
                 # Success bonus keeps the incentive for speed, but is scaled.
-                time_bonus = (self.max_episode_steps - self.nsteps) / self.max_episode_steps
-                reward += TERMINAL_REWARD_SCALE * (1 + time_bonus) # e.g., from +2000 to +4000
+                time_bonus = self.max_episode_steps - self.nsteps
+                reward += TERMINAL_REWARD_SCALE + 7.0 * time_bonus
                 
             elif self.nsteps >= self.max_episode_steps:
                 # Timeout penalty is a medium, fixed negative value.
+                truncated = True
                 reward += 0
         elif done:
             # Handle calls to step() after the episode is already done.
@@ -496,7 +500,7 @@ class AttitudeControlEnv(gym.Env):
             self.steps_beyond_done += 1
             reward = 0.0
                 
-        return self.state, reward, done, False, {}
+        return self.state, reward, done, truncated, {}
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
