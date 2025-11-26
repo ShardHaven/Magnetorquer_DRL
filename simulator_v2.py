@@ -424,7 +424,7 @@ class AttitudeControlEnv(gym.Env):
         omega_magnitude = np.linalg.norm(self.omega)
 
         # Success conditions
-        angle_success_threshold = np.deg2rad(5.0)
+        angle_success_threshold = np.deg2rad(10.0)
         omega_success_threshold = np.deg2rad(1.0)
         is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
 
@@ -450,7 +450,7 @@ class AttitudeControlEnv(gym.Env):
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
         # r_orient = 1 - curr_angle_error / np.pi
-        r_orient = np.exp(-5.0 * (curr_angle_error / np.pi)**2)
+        r_orient = np.exp(-25.0 * (curr_angle_error / np.pi)**2)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
