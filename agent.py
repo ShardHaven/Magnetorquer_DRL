@@ -526,3 +526,38 @@ class SACAgent:
             target_param.data.copy_(self.tau * param.data + (1 - self.tau) * target_param.data)
 
         return actor_loss.item(), critic_loss.item()
+    
+    def save(self, directory="./models", filename="sac_satellite"):
+        """Save actor, critics, and entropy temperature (if enabled)."""
+        if not os.path.exists(directory):
+            os.makedirs(directory)
+
+        # Save networks
+        torch.save(self.actor.state_dict(),       f"{directory}/{filename}_actor.pth")
+        torch.save(self.critic_1.state_dict(),    f"{directory}/{filename}_critic1.pth")
+        torch.save(self.critic_2.state_dict(),    f"{directory}/{filename}_critic2.pth")
+
+        # Save entropy temperature (if tuning)
+        if self.automatic_entropy_tuning:
+            torch.save(self.log_alpha.detach().cpu(), f"{directory}/{filename}_log_alpha.pth")
+
+    def load(self, directory="./models", filename="sac_satellite"):
+        """Load actor, critics, and entropy temperature."""
+        # Load networks
+        self.actor.load_state_dict(torch.load(f"{directory}/{filename}_actor.pth"))
+        self.critic_1.load_state_dict(torch.load(f"{directory}/{filename}_critic1.pth"))
+        self.critic_2.load_state_dict(torch.load(f"{directory}/{filename}_critic2.pth"))
+
+        # Load entropy temperature
+        if self.automatic_entropy_tuning:
+            self.log_alpha = torch.load(f"{directory}/{filename}_log_alpha.pth").to(self.device)
+            self.log_alpha.requires_grad = True
+            self.alpha_optimizer = optim.Adam([self.log_alpha], lr=3e-4)
+            self.alpha = self.log_alpha.exp()
+
+        # Send all networks to the correct device
+        self.actor.to(self.device)
+        self.critic_1.to(self.device)
+        self.critic_2.to(self.device)
+        self.critic_1_target.load_state_dict(self.critic_1.state_dict())
+        self.critic_2_target.load_state_dict(self.critic_2.state_dict())
