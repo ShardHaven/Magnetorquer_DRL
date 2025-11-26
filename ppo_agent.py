@@ -212,11 +212,17 @@ class PPOAgent:
             "entropy": avg_entr_loss / n_updates
         }
     
-    def save(self, directory="./models", filename="ppo_satellite"):
+    def save(self, directory, filename):
+        # Ensure the directory exists
         if not os.path.exists(directory):
             os.makedirs(directory)
-        torch.save(self.policy_old.state_dict(), f'{directory}/{filename}.pth')
+        full_path = os.path.join(directory, f'{filename}.pth')
+        torch.save(self.policy.state_dict(), full_path)
+        print(f"Saved model to {full_path}")
 
-    def load(self, directory="./models", filename="ppo_satellite"):
-        self.policy_old.load_state_dict(torch.load(f'{directory}/{filename}.pth', map_location=self.device))
-        self.policy.load_state_dict(torch.load(f'{directory}/{filename}.pth', map_location=self.device))
+    def load(self, path):
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"No model found at {path}")
+        print(f"Loading model from {path}...")
+        self.policy_old.load_state_dict(torch.load(path, map_location=self.device))
+        self.policy.load_state_dict(torch.load(path, map_location=self.device))

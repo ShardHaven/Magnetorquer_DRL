@@ -29,18 +29,18 @@ class ExplorationNoiseDecay:
 # Config
 # ============================
 
-parser = argparse.ArgumentParser(description="Train a DDPG agent for satellite attitude control.")
-parser.add_argument("--agent", type=str, default="ddpg", help="Type of agent to use: sac, ddpg")
-parser.add_argument("--load-model", type=str, default=None, help="Path to a saved model file to load (e.g., ddpg_satellite_ep1000).")
+parser = argparse.ArgumentParser(description="Train a RL agent for satellite attitude control.")
+parser.add_argument("--agent", type=str, default="ddpg", help="Type of agent to use: sac, ddpg, ppo")
+parser.add_argument("--load-model", type=str, default=None, help="Full path to a saved .pth model file to load (e.g., ./models/run_1/ppo_ep500.pth).")
 parser.add_argument("--log-dir", type=str, default=None, help="TensorBoard log directory to resume logging to.")
 parser.add_argument("--episodes", type=int, default=1000, help="Number of training episodes")
 parser.add_argument("--max-steps", type=int, default=2000, help="Maximum steps per episode")
 parser.add_argument("--batch-size", type=int, default=256, help="Batch size for training")
 parser.add_argument("--save-interval", type=int, default=250, help="Interval (episodes) to save model")
 parser.add_argument("--base-log-dir", type=str, default="./runs", help="Base directory for TensorBoard logs")
-parser.add_argument("--model_dir", type=str, default="./models", help="Directory to save/load models")
-parser.add_argument("--magnetic-model", type=str, default="dipole", help="Type of magnetic model to be used. Dipole is faster, igrf is more accurate.")
-parser.add_argument("--curriculum", type=str, default="gatekeeping", choices = ["plateau", "gatekeeping"], help="Curriculum learning strategy to use.")
+parser.add_argument("--model_dir", type=str, default="./models", help="Base directory to save models")
+parser.add_argument("--magnetic-model", type=str, default="dipole", help="Type of magnetic model: dipole or igrf")
+parser.add_argument("--curriculum", type=str, default="gatekeeping", choices=["plateau", "gatekeeping"], help="Curriculum learning strategy.")
 
 args = parser.parse_args()
 
@@ -49,7 +49,7 @@ MAX_STEPS = args.max_steps
 BATCH_SIZE = args.batch_size
 SAVE_INTERVAL = args.save_interval
 BASE_LOG_DIR = args.base_log_dir
-MODEL_DIR = args.model_dir
+BASE_MODEL_DIR = args.model_dir
 AGENT = args.agent
 MAGNETIC_MODEL = args.magnetic_model
 PPO_UPDATE_TIMESTEPS = 2048
@@ -66,7 +66,29 @@ GATEKEEPER_DECAY = 0.0001
 SUCCESS_THRESHOLD = 300  # Reward to consider an episode successful
 
 # ============================
-# Setup
+# Directory Setup
+# ============================
+
+# Generate a unique Run ID based on time
+timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+run_name = f"{args.agent}_{timestamp}"
+
+# 1. Setup TensorBoard Directory
+if args.log_dir is None:
+    run_log_dir = os.path.join(BASE_LOG_DIR, run_name)
+else:
+    run_log_dir = args.log_dir
+
+# 2. Setup Model Save Directory for THIS run
+# e.g., ./models/ppo_2023-11-26_12-30-00/
+current_run_model_dir = os.path.join(BASE_MODEL_DIR, run_name)
+
+# Create the directory immediately so we know it works
+if not os.path.exists(current_run_model_dir):
+    os.makedirs(current_run_model_dir)
+
+# ============================
+# Environment & Agent Setup
 # ============================
 env = AttitudeControlEnv(steps=MAX_STEPS, magnetic_model=MAGNETIC_MODEL)
 state_dim = env.observation_space.shape[0]
@@ -88,29 +110,30 @@ else:
     raise ValueError(f"Unknown agent type: {args.agent}")
 
 start_episode = 1
-run_log_dir = args.log_dir
 
+# Load Model if requested
 if args.load_model:
     try:
-        agent.load(directory=MODEL_DIR, filename=args.load_model)
+        agent.load(args.load_model)
+        
+        # Try to extract episode number from filename for logging continuity
         match = re.search(r'ep(\d+)', args.load_model)
         if match:
             start_episode = int(match.group(1)) + 1
-            print(f"Successfully loaded model '{args.load_model}'. Resuming training from episode {start_episode}.")
+            print(f"Resuming training from episode {start_episode}.")
         else:
-            print(f"Loaded model '{args.load_model}', but couldn't determine episode number. Starting from episode 1.")
-    except FileNotFoundError:
-        print(f"Error: Could not find model file at '{os.path.join(MODEL_DIR, args.load_model)}'. Starting a new run.")
+            print(f"Loaded model, but couldn't determine episode number. Starting from episode 1.")
+    except Exception as e:
+        print(f"Error loading model: {e}")
+        print("Starting a new run.")
         start_episode = 1
-
-if run_log_dir is None:
-    current_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    run_log_dir = os.path.join(BASE_LOG_DIR, f"{args.agent}_{current_time}")
 
 writer = SummaryWriter(run_log_dir)
 print(f"============================================================")
 print(f"Starting training on device: {agent.device}")
-print(f"TensorBoard log directory: {run_log_dir}")
+print(f"Run Name: {run_name}")
+print(f"TensorBoard Logs: {run_log_dir}")
+print(f"Model Savings:    {current_run_model_dir}")
 print(f"============================================================")
 
 # Initialize exploration noise decay
@@ -119,23 +142,21 @@ noise_scheduler = ExplorationNoiseDecay(start=0.3, end=0.05, decay_episodes=int(
 # ============================
 # Training Loop
 # ============================
-time_step_counter = 0
 for episode in range(start_episode, EPISODES + 1):
     start_time = time.time()
+    
+    # Curriculum Logic
     if args.curriculum == "plateau":
         if episode < WARMUP_EPISODES:
-            curriculum_scale = 0.01  # minimum difficulty
+            curriculum_scale = 0.01  
         elif episode < PLATEAU_EPISODES:
-            curriculum_scale = 0.01 + (0.09 * (episode - WARMUP_EPISODES) / RAMP_EPISODES)  # linear ramp-up
+            curriculum_scale = 0.01 + (0.09 * (episode - WARMUP_EPISODES) / RAMP_EPISODES)
         else:
-            curriculum_scale = 0.10  # maximum difficulty
+            curriculum_scale = 0.10
     elif args.curriculum == "gatekeeping":
         curriculum_scale = gatekeeper_difficulty
 
-    # curriculum_scale = 0.01 + 0.09 * ((episode / CURRICULUM_EPISODES) ** 2) # quadratic curriculum learning
-    state, info = env.reset(options={
-        'omega_scale': curriculum_scale
-    })
+    state, info = env.reset(options={'omega_scale': curriculum_scale})
     episode_reward = 0
     success = False
     
@@ -144,24 +165,23 @@ for episode in range(start_episode, EPISODES + 1):
     # ===================================================================================
     if agent_type == "ppo":
         total_ppo_loss = 0
-        # ppo_updates = 0
         
         for step in range(MAX_STEPS):
             action = agent.select_action(state) 
-            
+
             next_state, reward, done, truncated, info = env.step(action)
-            
+
             agent.store_outcome(reward, done, truncated)
-            
-            # time_step_counter += 1
+
             episode_reward += reward
             state = next_state
 
             if done or truncated:
                 break
 
+        # Only update if buffer is full enough
         if len(agent.buffer.rewards) >= PPO_UPDATE_TIMESTEPS:
-            done_bool = done and not truncated  # True if crashed/target reached, False if timeout
+            done_bool = done and not truncated
             metrics = agent.update(next_state, done_bool)
             
             # Logging
@@ -211,7 +231,7 @@ for episode in range(start_episode, EPISODES + 1):
             output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | (Collecting Experience)"
 
     # ===================================================================================
-    # COMMON LOGIC FOR ALL AGENTS
+    # COMMON LOGIC
     # ===================================================================================
     if episode_reward > SUCCESS_THRESHOLD:
         success = True
@@ -228,8 +248,9 @@ for episode in range(start_episode, EPISODES + 1):
     writer.add_scalar("Reward/Episode_Reward", episode_reward, episode)
     print(output + f" | Time: {elapsed_time:.2f}s")
 
+    # Save Model to the Run-Specific Directory
     if episode % SAVE_INTERVAL == 0:
-        agent.save(directory=MODEL_DIR, filename=f"{agent_type}_satellite_ep{episode}")
+        agent.save(directory=current_run_model_dir, filename=f"{agent_type}_ep{episode}")
 
 env.close()
 writer.close()
