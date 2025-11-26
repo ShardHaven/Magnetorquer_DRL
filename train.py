@@ -60,10 +60,10 @@ WARMUP_EPISODES = int(0.05 * EPISODES)
 RAMP_EPISODES = int(0.45 * EPISODES)
 PLATEAU_EPISODES = WARMUP_EPISODES + RAMP_EPISODES
 
-gatekeeper_difficulty = 0.01  # Initial difficulty for gatekeeping
+gatekeeper_difficulty = 0.05  # Initial difficulty for gatekeeping
 GATEKEEPER_STEP = 0.0005
 GATEKEEPER_DECAY = 0.0001
-SUCCESS_THRESHOLD = 2000  # Reward to consider an episode successful
+SUCCESS_THRESHOLD = 2000  # Reward to consider an episode successful, lowered from 3000 in hopes it passes faster
 
 # ============================
 # Setup
@@ -144,35 +144,32 @@ for episode in range(start_episode, EPISODES + 1):
     # ===================================================================================
     if agent_type == "ppo":
         total_ppo_loss = 0
-        ppo_updates = 0
+        # ppo_updates = 0
         
         for step in range(MAX_STEPS):
             action = agent.select_action(state) 
             
             next_state, reward, done, truncated, info = env.step(action)
-            done_bool = done and not truncated  # True if crashed/target reached, False if timeout
             
             agent.store_outcome(reward, done, truncated)
             
-            time_step_counter += 1
+            # time_step_counter += 1
             episode_reward += reward
-
-            # Update Check
-            if time_step_counter % PPO_UPDATE_TIMESTEPS == 0:
-                # pass 'done_bool' (False if truncated) to update so GAE bootstraps
-                metrics = agent.update(next_state, done_bool)
-                
-                # Logging
-                if metrics:
-                    writer.add_scalar("Loss/Total", metrics["loss"], episode)
-                    writer.add_scalar("Loss/Value", metrics["val_loss"], episode)
-                    writer.add_scalar("Loss/Entropy", metrics["entropy"], episode)
-                    total_ppo_loss = metrics["loss"]
-
             state = next_state
 
             if done or truncated:
                 break
+
+        
+        done_bool = done and not truncated  # True if crashed/target reached, False if timeout
+        metrics = agent.update(next_state, done_bool)
+            
+        # Logging
+        if metrics:
+            writer.add_scalar("Loss/Total", metrics["loss"], episode)
+            writer.add_scalar("Loss/Value", metrics["val_loss"], episode)
+            writer.add_scalar("Loss/Entropy", metrics["entropy"], episode)
+            total_ppo_loss = metrics["loss"]
 
         output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | Loss: {total_ppo_loss:.4f} | Scale: {curriculum_scale:.2f}"
 
@@ -223,7 +220,7 @@ for episode in range(start_episode, EPISODES + 1):
         if success:
             gatekeeper_difficulty = min(0.1, gatekeeper_difficulty + GATEKEEPER_STEP)
         else:
-            gatekeeper_difficulty = max(0.01, gatekeeper_difficulty - GATEKEEPER_DECAY)
+            gatekeeper_difficulty = max(0.05, gatekeeper_difficulty - GATEKEEPER_DECAY)
 
     end_time = time.time()
     elapsed_time = end_time - start_time
