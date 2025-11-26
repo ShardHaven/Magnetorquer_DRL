@@ -52,7 +52,7 @@ BASE_LOG_DIR = args.base_log_dir
 MODEL_DIR = args.model_dir
 AGENT = args.agent
 MAGNETIC_MODEL = args.magnetic_model
-PPO_UPDATE_TIMESTEPS = 2000
+PPO_UPDATE_TIMESTEPS = 2048
 
 # Curriculum learning parameters
 CURRICULUM_EPISODES = 10000

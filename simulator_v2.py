@@ -442,7 +442,7 @@ class AttitudeControlEnv(gym.Env):
 
         # Calculate Per-Step Penalties
         w_angle = 1.0 
-        w_omega = 1.0
+        w_omega = 0.5
         w_power = 0.001
         
         # Normalize each penalty by its maximum possible value.
@@ -465,10 +465,10 @@ class AttitudeControlEnv(gym.Env):
 
         # The agent gets a +1 reward for being stable, otherwise it's penalized.
         # reward = 1.0 if is_stable else -(penalty_angle + penalty_omega + penalty_power + living_penalty)
-        reward = w_omega * r_omega + w_angle * r_omega * r_orient - w_power * r_act
+        reward = w_omega * r_omega + w_angle * r_orient - w_power * r_act
 
         if is_stable:
-            reward += 1.0
+            reward += 2.0
 
         # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
         TERMINAL_REWARD_SCALE = 500
