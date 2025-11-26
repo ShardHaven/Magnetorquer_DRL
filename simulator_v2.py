@@ -342,7 +342,7 @@ class AttitudeControlEnv(gym.Env):
         # SATELLITE PARAMETERS
         mass = 1.33 # kg
         side_length = 0.1 # meters
-        I_val = (1/6) * mass * side_length**2
+        I_val = (1/6) * mass * side_length**2 # assume symmetry for now
         self.I = np.array([I_val, I_val, I_val])
 
         # MAGNETORQUER PARAMETERS
@@ -428,13 +428,8 @@ class AttitudeControlEnv(gym.Env):
         omega_success_threshold = np.deg2rad(1.0)
         is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
 
-        # Snowballing reward structure
-        r_stable = 0.0
-        # Update Sustained Stability Counter
         if is_stable:
             self.stable_steps_counter += 1
-            progress = self.stable_steps_counter / self.required_stable_steps
-            r_stable = 2.0 * progress
         else:
             self.stable_steps_counter = 0
 
@@ -447,33 +442,36 @@ class AttitudeControlEnv(gym.Env):
 
         # Calculate Per-Step Penalties
         w_angle = 1.0 
-        w_omega = 0.01
+        w_omega = 1.0
         w_power = 0.001
         
         # Normalize each penalty by its maximum possible value.
         # Max angle error is pi radians.
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
-        r_orient = 1 - curr_angle_error / np.pi
-        # r_orient = np.exp(-5.0 * curr_angle_error / np.pi)
+        # r_orient = 1 - curr_angle_error / np.pi
+        r_orient = np.exp(-5.0 * (curr_angle_error / np.pi)**2)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
         # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
-        r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
-        # r_omega = 0.1 * np.exp(-5.0 * (omega_magnitude / self.max_ang_velo))
+        # r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
+        r_omega = np.exp(-10.0 * (omega_magnitude / self.max_ang_velo)**2)
 
         # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
         max_power_sq = 3.0 
         # penalty_power = w_power * (np.linalg.norm(action)**2 / max_power_sq)
-        r_act = -0.01 * (np.linalg.norm(action)**2 / max_power_sq)
+        r_act = (np.linalg.norm(action)**2 / max_power_sq)
 
         # The agent gets a +1 reward for being stable, otherwise it's penalized.
         # reward = 1.0 if is_stable else -(penalty_angle + penalty_omega + penalty_power + living_penalty)
-        reward = r_orient + r_omega + r_act + r_stable
+        reward = w_omega * r_omega + w_angle * r_omega * r_orient - w_power * r_act
+
+        if is_stable:
+            reward += 1.0
 
         # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
-        TERMINAL_REWARD_SCALE = 10
+        TERMINAL_REWARD_SCALE = 500
 
         truncated = False
 
@@ -487,7 +485,7 @@ class AttitudeControlEnv(gym.Env):
             elif self.stable_steps_counter >= self.required_stable_steps:
                 # Success bonus keeps the incentive for speed, but is scaled.
                 time_bonus = self.max_episode_steps - self.nsteps
-                reward += TERMINAL_REWARD_SCALE + 5.0 * time_bonus # finishing fast gives higher reward than continuing
+                reward += TERMINAL_REWARD_SCALE + 4.0 * time_bonus # finishing fast gives higher reward than continuing
                 
             elif self.nsteps >= self.max_episode_steps:
                 # Timeout penalty is a medium, fixed negative value.

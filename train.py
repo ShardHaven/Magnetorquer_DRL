@@ -52,7 +52,7 @@ BASE_LOG_DIR = args.base_log_dir
 MODEL_DIR = args.model_dir
 AGENT = args.agent
 MAGNETIC_MODEL = args.magnetic_model
-PPO_UPDATE_TIMESTEPS = 2048
+PPO_UPDATE_TIMESTEPS = 2000
 
 # Curriculum learning parameters
 CURRICULUM_EPISODES = 10000
@@ -63,7 +63,7 @@ PLATEAU_EPISODES = WARMUP_EPISODES + RAMP_EPISODES
 gatekeeper_difficulty = 0.05  # Initial difficulty for gatekeeping
 GATEKEEPER_STEP = 0.0005
 GATEKEEPER_DECAY = 0.0001
-SUCCESS_THRESHOLD = 300  # Reward to consider an episode successful, lowered from 3000 in hopes it passes faster
+SUCCESS_THRESHOLD = 300  # Reward to consider an episode successful
 
 # ============================
 # Setup
@@ -160,16 +160,16 @@ for episode in range(start_episode, EPISODES + 1):
             if done or truncated:
                 break
 
-        
-        done_bool = done and not truncated  # True if crashed/target reached, False if timeout
-        metrics = agent.update(next_state, done_bool)
+        if len(agent.buffer.rewards) >= PPO_UPDATE_TIMESTEPS:
+            done_bool = done and not truncated  # True if crashed/target reached, False if timeout
+            metrics = agent.update(next_state, done_bool)
             
-        # Logging
-        if metrics:
-            writer.add_scalar("Loss/Total", metrics["loss"], episode)
-            writer.add_scalar("Loss/Value", metrics["val_loss"], episode)
-            writer.add_scalar("Loss/Entropy", metrics["entropy"], episode)
-            total_ppo_loss = metrics["loss"]
+            # Logging
+            if metrics:
+                writer.add_scalar("Loss/Total", metrics["loss"], episode)
+                writer.add_scalar("Loss/Value", metrics["val_loss"], episode)
+                writer.add_scalar("Loss/Entropy", metrics["entropy"], episode)
+                total_ppo_loss = metrics["loss"]
 
         output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | Loss: {total_ppo_loss:.4f} | Scale: {curriculum_scale:.2f}"
 
@@ -185,7 +185,7 @@ for episode in range(start_episode, EPISODES + 1):
             current_noise = noise_scheduler.get_noise(episode)
             action = agent.select_action(state, noise_std=current_noise)
             
-            next_state, reward, done, _, info = env.step(action)
+            next_state, reward, done, truncated, info = env.step(action)
             agent.replay_buffer.push(state, action, reward, next_state, float(done))
             actor_loss, critic_loss = agent.train(batch_size=BATCH_SIZE)
 
@@ -197,7 +197,7 @@ for episode in range(start_episode, EPISODES + 1):
             state = next_state
             episode_reward += reward
 
-            if done:
+            if done and not truncated:
                 break
         
         writer.add_scalar("Noise/Exploration_Std", current_noise, episode)
