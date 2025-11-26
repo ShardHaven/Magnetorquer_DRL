@@ -63,7 +63,7 @@ PLATEAU_EPISODES = WARMUP_EPISODES + RAMP_EPISODES
 gatekeeper_difficulty = 0.05  # Initial difficulty for gatekeeping
 GATEKEEPER_STEP = 0.0005
 GATEKEEPER_DECAY = 0.0001
-SUCCESS_THRESHOLD = 2000  # Reward to consider an episode successful, lowered from 3000 in hopes it passes faster
+SUCCESS_THRESHOLD = 300  # Reward to consider an episode successful, lowered from 3000 in hopes it passes faster
 
 # ============================
 # Setup

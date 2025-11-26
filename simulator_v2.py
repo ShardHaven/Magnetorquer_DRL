@@ -296,6 +296,7 @@ class AttitudeControlEnv(gym.Env):
         self.magnetic_model = magnetic_model
         self.required_stable_steps = 100
         self.stable_steps_counter = 0
+        self.scale = 0.1
 
         # SIMULATION TIME PARAMETERS
         self.sim_epoch = datetime(2024, 1, 1, 0, 0, 0) # Set a start date for the simulation
@@ -411,7 +412,8 @@ class AttitudeControlEnv(gym.Env):
         self.nsteps += 1
         
         # Normalize vectors (expected to be between -1.0 and 1.0)
-        omega_normalized = self.omega / self.OMEGA_NORM
+        effective_scale = max(self.scale, 0.1)
+        omega_normalized = self.omega / (self.OMEGA_NORM * effective_scale)
         B_normalized = self.B_body / self.B_NORM
 
         if self.q_attitude[3] < 0:
@@ -432,7 +434,7 @@ class AttitudeControlEnv(gym.Env):
         if is_stable:
             self.stable_steps_counter += 1
             progress = self.stable_steps_counter / self.required_stable_steps
-            r_stable = 0.5 + 5.0 * progress
+            r_stable = 2.0 * progress
         else:
             self.stable_steps_counter = 0
 
@@ -452,12 +454,14 @@ class AttitudeControlEnv(gym.Env):
         # Max angle error is pi radians.
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
-        r_orient = np.exp(-5.0 * curr_angle_error / np.pi)
+        r_orient = 1 - curr_angle_error / np.pi
+        # r_orient = np.exp(-5.0 * curr_angle_error / np.pi)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
         # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
-        r_omega = 0.1 * np.exp(-5.0 * (omega_magnitude / self.max_ang_velo))
+        r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
+        # r_omega = 0.1 * np.exp(-5.0 * (omega_magnitude / self.max_ang_velo))
 
         # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
         max_power_sq = 3.0 
@@ -469,7 +473,7 @@ class AttitudeControlEnv(gym.Env):
         reward = r_orient + r_omega + r_act + r_stable
 
         # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
-        TERMINAL_REWARD_SCALE = 100
+        TERMINAL_REWARD_SCALE = 10
 
         truncated = False
 
@@ -478,12 +482,12 @@ class AttitudeControlEnv(gym.Env):
             
             if omega_magnitude > self.max_ang_velo:
                 # Failure penalty is a large, fixed negative value.
-                reward += -TERMINAL_REWARD_SCALE
+                reward -= TERMINAL_REWARD_SCALE
                 
             elif self.stable_steps_counter >= self.required_stable_steps:
                 # Success bonus keeps the incentive for speed, but is scaled.
                 time_bonus = self.max_episode_steps - self.nsteps
-                reward += TERMINAL_REWARD_SCALE + 7.0 * time_bonus # finishing fast gives higher reward than continuing
+                reward += TERMINAL_REWARD_SCALE + 5.0 * time_bonus # finishing fast gives higher reward than continuing
                 
             elif self.nsteps >= self.max_episode_steps:
                 # Timeout penalty is a medium, fixed negative value.
@@ -500,7 +504,7 @@ class AttitudeControlEnv(gym.Env):
             self.steps_beyond_done += 1
             reward = 0.0
                 
-        return self.state, reward, done, truncated, {}
+        return self.state, reward * 0.1, done, truncated, {} # scale rewards
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -508,10 +512,10 @@ class AttitudeControlEnv(gym.Env):
         self.stable_steps_counter = 0
         
         # Randomize Initial Angular Velocity (Detumbling)
-        scale = 0.1
+        self.scale = 0.1
         if options is not None and 'omega_scale' in options:
-            scale = options['omega_scale']
-        max_initial_omega = scale * self.max_ang_velo
+            self.scale = options['omega_scale']
+        max_initial_omega = self.scale * self.max_ang_velo
         self.omega = self.np_random.uniform(low=-max_initial_omega, high=max_initial_omega, size=(3,))
 
         # Randomize Orbital Parameters for Magnetic Field Diversity
