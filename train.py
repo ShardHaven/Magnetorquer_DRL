@@ -165,11 +165,20 @@ for episode in range(start_episode, EPISODES + 1):
     # ===================================================================================
     if agent_type == "ppo":
         total_ppo_loss = 0
+        ep_orient = 0
+        ep_omega = 0
+        ep_power = 0
+        ep_bonus = 0
         
         for step in range(MAX_STEPS):
             action = agent.select_action(state) 
 
             next_state, reward, done, truncated, info = env.step(action)
+
+            ep_orient += info.get("reward_orient", 0)
+            ep_omega += info.get("reward_omega", 0)
+            ep_power += info.get("reward_act", 0)
+            ep_bonus += info.get("reward_bonus", 0)
 
             agent.store_outcome(reward, done, truncated)
 
@@ -190,6 +199,12 @@ for episode in range(start_episode, EPISODES + 1):
                 writer.add_scalar("Loss/Value", metrics["val_loss"], episode)
                 writer.add_scalar("Loss/Entropy", metrics["entropy"], episode)
                 total_ppo_loss = metrics["loss"]
+
+            writer.add_scalar("Components/Orient", ep_orient, episode)
+            writer.add_scalar("Components/Omega", ep_omega, episode)
+            writer.add_scalar("Components/Power", ep_power, episode)
+            writer.add_scalar("Components/Bonus", ep_bonus, episode)
+            writer.add_scalar("Components/FinalAngleError", info["angle_error_deg"], episode)
 
         output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | Loss: {total_ppo_loss:.4f} | Scale: {curriculum_scale:.2f}"
 

@@ -442,7 +442,7 @@ class AttitudeControlEnv(gym.Env):
 
         # Calculate Per-Step Penalties
         w_angle = 1.0 
-        w_omega = 0.5
+        w_omega = 0.25
         w_power = 0.001
         
         # Normalize each penalty by its maximum possible value.
@@ -450,7 +450,7 @@ class AttitudeControlEnv(gym.Env):
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
         # r_orient = 1 - curr_angle_error / np.pi
-        r_orient = 0.4 * np.exp(-4.0 * (curr_angle_error / np.pi)**2) + 0.6 * np.exp(-50.0 * (curr_angle_error / np.pi)**2)
+        r_orient = np.exp(-5.0 * (curr_angle_error / np.pi)**2) 
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
@@ -501,8 +501,17 @@ class AttitudeControlEnv(gym.Env):
                         "behavior.") 
             self.steps_beyond_done += 1
             reward = 0.0
+
+        info = {
+            "reward_orient": w_angle * r_orient,
+            "reward_omega": w_omega * r_omega,
+            "reward_act": w_power * r_act,
+            "reward_bonus": 2.0 if is_stable else 0.0,
+            "angle_error_deg": np.rad2deg(curr_angle_error),
+            "omega_mag": omega_magnitude
+        }
                 
-        return self.state, reward * 0.1, done, truncated, {} # scale rewards
+        return self.state, reward * 0.1, done, truncated, info # scale rewards
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
