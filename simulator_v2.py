@@ -442,8 +442,8 @@ class AttitudeControlEnv(gym.Env):
 
         # Calculate Per-Step Penalties
         w_angle = 1.0 
-        w_omega = 0.25
-        w_power = 0.001
+        w_omega = 0.6 # best run so far had this at 0.5
+        w_power = 0.01
         
         # Normalize each penalty by its maximum possible value.
         # Max angle error is pi radians.
@@ -455,8 +455,8 @@ class AttitudeControlEnv(gym.Env):
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
         # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
-        # r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
-        r_omega = np.exp(-10.0 * (omega_magnitude / self.max_ang_velo)**2)
+        r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
+        # r_omega = np.exp(-10.0 * (omega_magnitude / self.max_ang_velo)**2)
 
         # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
         max_power_sq = 3.0 
