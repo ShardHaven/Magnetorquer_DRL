@@ -55,7 +55,8 @@ class ActorCritic(nn.Module):
 
     def act(self, state):
         action_mean = self.actor(state)
-        action_std = torch.exp(self.action_log_std)
+        current_log_std = torch.clamp(self.action_log_std, min=-2.0)
+        action_std = torch.exp(current_log_std)
         dist = Normal(action_mean, action_std)
         
         action_raw = dist.sample()
@@ -69,7 +70,8 @@ class ActorCritic(nn.Module):
 
     def evaluate(self, state, action):
         action_mean = self.actor(state)
-        action_std = torch.exp(self.action_log_std.expand_as(action_mean))
+        current_log_std = torch.clamp(self.action_log_std, min=2.0)
+        action_std = torch.exp(current_log_std.expand_as(action_mean))
         dist = Normal(action_mean, action_std)
         
         action_logprobs = dist.log_prob(action).sum(axis=-1)

@@ -412,7 +412,8 @@ class AttitudeControlEnv(gym.Env):
         self.nsteps += 1
         
         # Normalize vectors (expected to be between -1.0 and 1.0)
-        effective_scale = max(self.scale, 0.1)
+        # effective_scale = max(self.scale, 0.1)
+        effective_scale = 1
         omega_normalized = self.omega / (self.OMEGA_NORM * effective_scale)
         B_normalized = self.B_body / self.B_NORM
 
@@ -441,20 +442,20 @@ class AttitudeControlEnv(gym.Env):
         )
 
         # Calculate Per-Step Penalties
-        w_angle = 1.0 
-        w_omega = 0.6 # best run so far had this at 0.5
+        w_angle = 1.5 
+        w_omega = 0.1 # best run so far had this at 0.5
         w_power = 0.01
         
         # Normalize each penalty by its maximum possible value.
         # Max angle error is pi radians.
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
-        # r_orient = 1 - curr_angle_error / np.pi
-        r_orient = np.exp(-5.0 * (curr_angle_error / np.pi)**2) 
+        r_orient = 1.0 - ( curr_angle_error / np.pi )
+        # r_orient = 0.5 * np.exp(-5.0 * (curr_angle_error / np.pi)**2) + 0.5 * np.exp(-25.0 * (curr_angle_error / np.pi) ** 2)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
-        # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
+        penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
         r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
         # r_omega = np.exp(-10.0 * (omega_magnitude / self.max_ang_velo)**2)
 

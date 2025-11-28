@@ -60,9 +60,9 @@ WARMUP_EPISODES = int(0.05 * EPISODES)
 RAMP_EPISODES = int(0.45 * EPISODES)
 PLATEAU_EPISODES = WARMUP_EPISODES + RAMP_EPISODES
 
-gatekeeper_difficulty = 0.05  # Initial difficulty for gatekeeping
-GATEKEEPER_STEP = 0.0005
-GATEKEEPER_DECAY = 0.0001
+gatekeeper_difficulty = 0.1  # Initial difficulty for gatekeeping
+GATEKEEPER_STEP = 0.005
+GATEKEEPER_DECAY = 0.001
 SUCCESS_THRESHOLD = 300  # Reward to consider an episode successful
 
 # ============================
@@ -253,9 +253,9 @@ for episode in range(start_episode, EPISODES + 1):
 
     if args.curriculum == "gatekeeping":
         if success:
-            gatekeeper_difficulty = min(0.1, gatekeeper_difficulty + GATEKEEPER_STEP)
+            gatekeeper_difficulty = min(0.5, gatekeeper_difficulty + GATEKEEPER_STEP)
         else:
-            gatekeeper_difficulty = max(0.05, gatekeeper_difficulty - GATEKEEPER_DECAY)
+            gatekeeper_difficulty = max(0.1, gatekeeper_difficulty - GATEKEEPER_DECAY)
 
     end_time = time.time()
     elapsed_time = end_time - start_time
