@@ -55,7 +55,7 @@ class ActorCritic(nn.Module):
 
     def act(self, state):
         action_mean = self.actor(state)
-        current_log_std = torch.clamp(self.action_log_std, min=-2.0)
+        current_log_std = torch.clamp(self.action_log_std, min=-2.0, max=2.0)
         action_std = torch.exp(current_log_std)
         dist = Normal(action_mean, action_std)
         
@@ -70,7 +70,7 @@ class ActorCritic(nn.Module):
 
     def evaluate(self, state, action):
         action_mean = self.actor(state)
-        current_log_std = torch.clamp(self.action_log_std, min=2.0)
+        current_log_std = torch.clamp(self.action_log_std, min=-2.0, max=2.0)
         action_std = torch.exp(current_log_std.expand_as(action_mean))
         dist = Normal(action_mean, action_std)
         
@@ -190,7 +190,7 @@ class PPOAgent:
                 loss_entropy = dist_entropy.mean()
 
                 # Total Loss
-                loss = -torch.min(surr1, surr2).mean() + 0.5 * loss_value - 0.01 * loss_entropy
+                loss = -torch.min(surr1, surr2).mean() + 0.5 * loss_value - 0.001 * loss_entropy
 
                 avg_loss += loss.item()
                 avg_val_loss += loss_value.item()
