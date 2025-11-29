@@ -161,9 +161,11 @@ class NormalizationWrapper(gym.Wrapper):
         return obs, info
 
     def update(self, x):
+        if x.ndim == 1:
+            x = x[np.newaxis, :] 
         batch_mean = np.mean(x, axis=0)
         batch_var = np.var(x, axis=0)
-        batch_count = 1
+        batch_count = x.shape[0]
         self.update_from_moments(batch_mean, batch_var, batch_count)
 
     def update_from_moments(self, batch_mean, batch_var, batch_count):

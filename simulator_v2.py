@@ -580,73 +580,48 @@ class AttitudeControlEnv(gym.Env):
         return self.state, {}
     
 # ==============================================================================
-# Test run (manual performance timing)
+# Test run
 # ==============================================================================
 if __name__ == '__main__':
     import time
-
+    from utils import NormalizationWrapper
+    
     def run_simulation_test_with_timing():
-        """Wraps the simulation logic and adds manual timing for key sections."""
         env = AttitudeControlEnv()
+        env = NormalizationWrapper(env)
         obs, info = env.reset()
-        print("Initial Observation:", obs)
+        print("Initial Observation (Normalized):")
+        print(obs)
+        print("-" * 30)
 
-        total_time_igrf = 0.0
-        total_time_dynamics = 0.0
+        total_time = 0.0
         
         num_steps = 500
         for i in range(num_steps):
             action = env.action_space.sample()
-
-            # Orbital and Magnetic Field Calculations
-            start_time_igrf = time.perf_counter()
+            start_time = time.perf_counter()
             
-            dt = env.h * env.frameskip_num
-            env.sim_time += dt
-            current_date = env.sim_epoch + timedelta(seconds=env.sim_time)
-            env.raan_rad = (env.raan_rad + env.raan_dot * dt) % (2 * np.pi)
-            env.arg_perigee_rad = (env.arg_perigee_rad + env.arg_perigee_dot * dt) % (2 * np.pi)
-
-            pos_eci = keplerian_to_eci(
-                env.semi_major_axis_m, env.eccentricity, env.inclination_rad, 
-                env.raan_rad, env.arg_perigee_rad, env.sim_time
-            )
-            B_eci = get_magnetic_field_igrf(pos_eci, current_date)
+            obs, reward, done, truncated, info = env.step(action)
             
-            end_time_igrf = time.perf_counter()
-            total_time_igrf += (end_time_igrf - start_time_igrf)
+            end_time = time.perf_counter()
+            total_time += (end_time - start_time)
 
-            dipole_moment = env.max_dipole_moment * np.clip(action.astype(np.float64), -1.0, 1.0)
-            alpha = env.remanence_factor
-            env.actual_dipole = alpha * env.actual_dipole + (1 - alpha) * dipole_moment
-
-            # Dynamics Propagation
-            start_time_dynamics = time.perf_counter()
-
-            for _ in range(env.frameskip_num):
-                q_inertial_to_body = quat_inverse(env.q_attitude)
-                B_body = quat_rotate(q_inertial_to_body, B_eci)
-                torque_gg = get_gravity_gradient_torque(pos_eci, env.q_attitude, env.I)
-                torque_mag = np.cross(env.actual_dipole, B_body)
-                total_torque = torque_mag + torque_gg
-                env.omega, env.q_attitude = RK4_omega_quat(
-                    env.h, env.omega, env.q_attitude, total_torque, env.I
-                )
-            
-            end_time_dynamics = time.perf_counter()
-            total_time_dynamics += (end_time_dynamics - start_time_dynamics)
             if (i + 1) % 100 == 0:
-                print(f"Completed step {i+1}/{num_steps}")
+                print(f"Step {i+1}: Reward={reward:.4f} | Obs Mean={np.mean(obs):.4f} | Obs Std={np.std(obs):.4f}")
+                
+            if done:
+                env.reset()
 
         env.close()
         
-        total_time = total_time_igrf + total_time_dynamics
         print("\n--- Performance Analysis Report ---")
         print(f"Total time for {num_steps} steps: {total_time:.4f} seconds")
-        print("-" * 35)
-        print(f"Time in IGRF Model:      {total_time_igrf:.4f} seconds ({total_time_igrf / total_time * 100:.2f}%)")
-        print(f"Time in Dynamics Loop:   {total_time_dynamics:.4f} seconds ({total_time_dynamics / total_time * 100:.2f}%)")
-        print("-" * 35)
         print(f"Average time per step: {total_time / num_steps * 1000:.2f} ms")
+        print(f"Steps per second: {num_steps / total_time:.2f}")
+        
+        # Check if normalization is working
+        print("\nNormalization Stats Check:")
+        print(f"Running Mean: {env.mean}")
+        print(f"Running Var:  {env.var}")
 
     run_simulation_test_with_timing()
