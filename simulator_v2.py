@@ -302,8 +302,8 @@ class AttitudeControlEnv(gym.Env):
         self.sim_epoch = datetime(2024, 1, 1, 0, 0, 0) # Set a start date for the simulation
         self.sim_time = 0.0 # Seconds from epoch
         self.h = 1/10; self.frameskip_num = 10
-        self.max_angle_slew = 150.; self.min_angle_slew = 30.
-        high = np.ones(10, dtype=np.float32)
+        self.max_angle_slew = 30.; self.min_angle_slew = 0.
+        high = np.ones(13, dtype=np.float32)
         self.observation_space = spaces.Box(-high, high, dtype=np.float32)
         
         # ORBITAL PARAMETERS (Sun-synchronous LEO with J2 perturbations)
@@ -414,17 +414,17 @@ class AttitudeControlEnv(gym.Env):
         # Normalize vectors (expected to be between -1.0 and 1.0)
         omega_normalized = self.omega / self.OMEGA_NORM
         B_normalized = self.B_body / self.B_NORM
+        dipole_normalized = self.actual_dipole / self.max_dipole_moment
 
         if self.q_attitude[3] < 0:
             self.q_attitude = -self.q_attitude
-        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
+        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized, dipole_normalized]).astype(np.float32)
         
         curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
 
         # Success conditions
         angle_success_threshold = np.deg2rad(10.0)
-        omega_success_threshold = np.deg2rad(3.0)
         omega_success_threshold = np.deg2rad(3.0)
         is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
 
@@ -435,7 +435,6 @@ class AttitudeControlEnv(gym.Env):
 
         # Define Terminal (Done) Conditions
         done = bool(
-            omega_magnitude > self.max_ang_velo or
             self.stable_steps_counter >= self.required_stable_steps or
             self.nsteps >= self.max_episode_steps
         )
@@ -457,7 +456,7 @@ class AttitudeControlEnv(gym.Env):
         max_omega_sq = self.max_ang_velo**2
         # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
         # r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
-        r_omega = np.exp(-5.0 * (omega_magnitude / self.max_ang_velo)**2)
+        r_omega = np.clip(1 - curr_angle_error / np.deg2rad(20), 0.0, 1.0) * np.exp(-10.0 * (omega_magnitude / self.max_ang_velo)**2)
 
         # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
         max_power_sq = 3.0 
@@ -471,6 +470,11 @@ class AttitudeControlEnv(gym.Env):
         if is_stable:
             reward += 2.0
 
+        if omega_magnitude > self.max_ang_velo:
+            # reward function here
+            overshot = omega_magnitude - self.max_ang_velo
+            reward -= 100 * overshot
+
         # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
         TERMINAL_REWARD_SCALE = 500
 
@@ -478,12 +482,8 @@ class AttitudeControlEnv(gym.Env):
 
         if done and self.steps_beyond_done is None:
             self.steps_beyond_done = 0
-            
-            if omega_magnitude > self.max_ang_velo:
-                # Failure penalty is a large, fixed negative value.
-                reward -= TERMINAL_REWARD_SCALE
                 
-            elif self.stable_steps_counter >= self.required_stable_steps:
+            if self.stable_steps_counter >= self.required_stable_steps:
                 # Success bonus keeps the incentive for speed, but is scaled.
                 time_bonus = self.max_episode_steps - self.nsteps
                 reward += TERMINAL_REWARD_SCALE + 4.0 * time_bonus # finishing fast gives higher reward than continuing
@@ -570,10 +570,11 @@ class AttitudeControlEnv(gym.Env):
         # Normalize vectors (expected to be between -1.0 and 1.0)
         omega_normalized = self.omega / self.OMEGA_NORM
         B_normalized = self.B_body / self.B_NORM
+        dipole_normalized = self.actual_dipole / self.max_dipole_moment
         
         if self.q_attitude[3] < 0:
             self.q_attitude = -self.q_attitude
-        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized]).astype(np.float32)
+        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized, dipole_normalized]).astype(np.float32)
         self.steps_beyond_done = None
 
         return self.state, {}
