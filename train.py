@@ -61,7 +61,7 @@ WARMUP_EPISODES = int(0.05 * EPISODES)
 RAMP_EPISODES = int(0.45 * EPISODES)
 PLATEAU_EPISODES = WARMUP_EPISODES + RAMP_EPISODES
 
-gatekeeper_difficulty = 0.1  # Initial difficulty for gatekeeping
+gatekeeper_difficulty = 0.0 # Initial difficulty for gatekeeping
 GATEKEEPER_STEP = 0.005
 GATEKEEPER_DECAY = 0.001
 SUCCESS_THRESHOLD = 300  # Reward to consider an episode successful
@@ -259,7 +259,7 @@ for episode in range(start_episode, EPISODES + 1):
         if success:
             gatekeeper_difficulty = min(0.5, gatekeeper_difficulty + GATEKEEPER_STEP)
         else:
-            gatekeeper_difficulty = max(0.1, gatekeeper_difficulty - GATEKEEPER_DECAY)
+            gatekeeper_difficulty = max(0, gatekeeper_difficulty - GATEKEEPER_DECAY)
 
     end_time = time.time()
     elapsed_time = end_time - start_time
@@ -269,7 +269,10 @@ for episode in range(start_episode, EPISODES + 1):
 
     # Save Model to the Run-Specific Directory
     if episode % SAVE_INTERVAL == 0:
-        agent.save(directory=current_run_model_dir, filename=f"{agent_type}_ep{episode}")
+        filename_base = f"{agent_type}_ep{episode}"
+        agent.save(directory=current_run_model_dir, filename=filename_base)
+        stats_path = os.path.join(current_run_model_dir, f"{filename_base}_stats.pkl")
+        env.save_stats(stats_path)
 
 env.close()
 writer.close()
