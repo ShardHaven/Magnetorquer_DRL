@@ -514,17 +514,6 @@ class AttitudeControlEnv(gym.Env):
                 
         return self.state, reward * 0.1, done, truncated, info # scale rewards
 
-        info = {
-            "reward_orient": w_angle * r_orient,
-            "reward_omega": w_omega * r_omega,
-            "reward_act": w_power * r_act,
-            "reward_bonus": 2.0 if is_stable else 0.0,
-            "angle_error_deg": np.rad2deg(curr_angle_error),
-            "omega_mag": omega_magnitude
-        }
-                
-        return self.state, reward * 0.1, done, truncated, info # scale rewards
-
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.nsteps = 0
