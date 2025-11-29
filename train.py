@@ -63,6 +63,9 @@ PLATEAU_EPISODES = WARMUP_EPISODES + RAMP_EPISODES
 gatekeeper_difficulty = 0.1  # Initial difficulty for gatekeeping
 GATEKEEPER_STEP = 0.005
 GATEKEEPER_DECAY = 0.001
+gatekeeper_difficulty = 0.1  # Initial difficulty for gatekeeping
+GATEKEEPER_STEP = 0.005
+GATEKEEPER_DECAY = 0.001
 SUCCESS_THRESHOLD = 300  # Reward to consider an episode successful
 
 # ============================
@@ -169,11 +172,20 @@ for episode in range(start_episode, EPISODES + 1):
         ep_omega = 0
         ep_power = 0
         ep_bonus = 0
+        ep_orient = 0
+        ep_omega = 0
+        ep_power = 0
+        ep_bonus = 0
         
         for step in range(MAX_STEPS):
             action = agent.select_action(state) 
 
             next_state, reward, done, truncated, info = env.step(action)
+
+            ep_orient += info.get("reward_orient", 0)
+            ep_omega += info.get("reward_omega", 0)
+            ep_power += info.get("reward_act", 0)
+            ep_bonus += info.get("reward_bonus", 0)
 
             ep_orient += info.get("reward_orient", 0)
             ep_omega += info.get("reward_omega", 0)
@@ -253,6 +265,7 @@ for episode in range(start_episode, EPISODES + 1):
 
     if args.curriculum == "gatekeeping":
         if success:
+            gatekeeper_difficulty = min(0.5, gatekeeper_difficulty + GATEKEEPER_STEP)
             gatekeeper_difficulty = min(0.5, gatekeeper_difficulty + GATEKEEPER_STEP)
         else:
             gatekeeper_difficulty = max(0.1, gatekeeper_difficulty - GATEKEEPER_DECAY)

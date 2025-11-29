@@ -425,6 +425,7 @@ class AttitudeControlEnv(gym.Env):
         # Success conditions
         angle_success_threshold = np.deg2rad(10.0)
         omega_success_threshold = np.deg2rad(3.0)
+        omega_success_threshold = np.deg2rad(3.0)
         is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
 
         if is_stable:
@@ -501,6 +502,17 @@ class AttitudeControlEnv(gym.Env):
                         "behavior.") 
             self.steps_beyond_done += 1
             reward = 0.0
+
+        info = {
+            "reward_orient": w_angle * r_orient,
+            "reward_omega": w_omega * r_omega,
+            "reward_act": w_power * r_act,
+            "reward_bonus": 2.0 if is_stable else 0.0,
+            "angle_error_deg": np.rad2deg(curr_angle_error),
+            "omega_mag": omega_magnitude
+        }
+                
+        return self.state, reward * 0.1, done, truncated, info # scale rewards
 
         info = {
             "reward_orient": w_angle * r_orient,
