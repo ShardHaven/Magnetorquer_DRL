@@ -412,8 +412,7 @@ class AttitudeControlEnv(gym.Env):
         self.nsteps += 1
         
         # Normalize vectors (expected to be between -1.0 and 1.0)
-        effective_scale = max(self.scale, 0.1)
-        omega_normalized = self.omega / (self.OMEGA_NORM * effective_scale)
+        omega_normalized = self.omega / self.OMEGA_NORM
         B_normalized = self.B_body / self.B_NORM
 
         if self.q_attitude[3] < 0:
@@ -425,7 +424,7 @@ class AttitudeControlEnv(gym.Env):
 
         # Success conditions
         angle_success_threshold = np.deg2rad(10.0)
-        omega_success_threshold = np.deg2rad(1.0)
+        omega_success_threshold = np.deg2rad(3.0)
         is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
 
         if is_stable:
@@ -444,19 +443,20 @@ class AttitudeControlEnv(gym.Env):
         w_angle = 1.0 
         w_omega = 0.5
         w_power = 0.001
+        w_stability = 4
         
         # Normalize each penalty by its maximum possible value.
         # Max angle error is pi radians.
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
         # r_orient = 1 - curr_angle_error / np.pi
-        r_orient = np.exp(-25.0 * (curr_angle_error / np.pi)**2)
+        r_orient = np.exp(-5.0 * (curr_angle_error / np.pi)**2)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
         # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
         # r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
-        r_omega = np.exp(-10.0 * (omega_magnitude / self.max_ang_velo)**2)
+        r_omega = np.exp(-5.0 * (omega_magnitude / self.max_ang_velo)**2)
 
         # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
         max_power_sq = 3.0 
@@ -501,8 +501,17 @@ class AttitudeControlEnv(gym.Env):
                         "behavior.") 
             self.steps_beyond_done += 1
             reward = 0.0
+
+        info = {
+            "reward_orient": w_angle * r_orient,
+            "reward_omega": w_omega * r_omega,
+            "reward_act": w_power * r_act,
+            "reward_bonus": 2.0 if is_stable else 0.0,
+            "angle_error_deg": np.rad2deg(curr_angle_error),
+            "omega_mag": omega_magnitude
+        }
                 
-        return self.state, reward * 0.1, done, truncated, {} # scale rewards
+        return self.state, reward * 0.1, done, truncated, info # scale rewards
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
