@@ -39,6 +39,25 @@ def quat_rotate(q, v):
     q_conj = quat_inverse(q)
     rotated_q = quat_multiply(q, quat_multiply(q_v, q_conj))
     return rotated_q[:3]
+
+@jit(nopython=True)
+def quat_to_rot_matrix(q):
+    """Converts a quaternion to a 3x3 rotation matrix."""
+    x, y, z, w = q[0], q[1], q[2], q[3]
+    R = np.zeros((3, 3))
+    
+    R[0, 0] = 1 - 2*(y**2 + z**2)
+    R[0, 1] = 2*(x*y - z*w)
+    R[0, 2] = 2*(x*z + y*w)
+    
+    R[1, 0] = 2*(x*y + z*w)
+    R[1, 1] = 1 - 2*(x**2 + z**2)
+    R[1, 2] = 2*(y*z - x*w)
+    
+    R[2, 0] = 2*(x*z - y*w)
+    R[2, 1] = 2*(y*z + x*w)
+    R[2, 2] = 1 - 2*(x**2 + y**2)
+    return R
     
 @jit(nopython = True)
 def randomAxisAngle(min_angle, max_angle):
@@ -303,7 +322,7 @@ class AttitudeControlEnv(gym.Env):
         self.sim_time = 0.0 # Seconds from epoch
         self.h = 1/10; self.frameskip_num = 10
         self.max_angle_slew = 30.; self.min_angle_slew = 0.
-        high = np.ones(13, dtype=np.float32)
+        high = np.ones(15, dtype=np.float32)
         self.observation_space = spaces.Box(-high, high, dtype=np.float32)
         
         # ORBITAL PARAMETERS (Sun-synchronous LEO with J2 perturbations)
@@ -418,7 +437,12 @@ class AttitudeControlEnv(gym.Env):
 
         if self.q_attitude[3] < 0:
             self.q_attitude = -self.q_attitude
-        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized, dipole_normalized]).astype(np.float32)
+
+        # Get rotation matrices
+        rot_matrix = quat_to_rot_matrix(self.q_attitude)
+        obs_orientation = rot_matrix[:, :2].flatten()
+
+        self.state = np.concatenate([obs_orientation, omega_normalized, B_normalized, dipole_normalized]).astype(np.float32)
         
         curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
         omega_magnitude = np.linalg.norm(self.omega)
@@ -449,8 +473,7 @@ class AttitudeControlEnv(gym.Env):
         # Max angle error is pi radians.
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
-        # r_orient = 1 - curr_angle_error / np.pi
-        r_orient = np.exp(-5.0 * (curr_angle_error / np.pi)**2)
+        r_orient = 0.4 * (1 - curr_angle_error / np.pi) + 0.6 * np.exp(-5.0 * (curr_angle_error / np.pi)**2)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
@@ -574,7 +597,11 @@ class AttitudeControlEnv(gym.Env):
         
         if self.q_attitude[3] < 0:
             self.q_attitude = -self.q_attitude
-        self.state = np.concatenate([self.q_attitude, omega_normalized, B_normalized, dipole_normalized]).astype(np.float32)
+
+        rot_matrix = quat_to_rot_matrix(self.q_attitude)
+        obs_orientation = rot_matrix[:, :2].flatten()
+
+        self.state = np.concatenate([obs_orientation, omega_normalized, B_normalized, dipole_normalized]).astype(np.float32)
         self.steps_beyond_done = None
 
         return self.state, {}
