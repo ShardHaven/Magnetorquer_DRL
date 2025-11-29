@@ -2,6 +2,8 @@ import numpy as np
 import torch
 import random
 from collections import deque
+import gymnasium as gym
+import pickle
 
 class ReplayBuffer:
     def __init__(self, max_size=1e6):
@@ -137,6 +139,60 @@ class PrioritizedReplayBuffer:
 
     def __len__(self):
         return self.tree.n_entries
+
+class NormalizationWrapper(gym.Wrapper):
+    def __init__(self, env):
+        super().__init__(env)
+        self.n = np.zeros(env.observation_space.shape[0])
+        self.mean = np.zeros(env.observation_space.shape[0])
+        self.var = np.ones(env.observation_space.shape[0])
+        self.count = 1e-4
+
+    def step(self, action):
+        obs, reward, done, truncated, info = self.env.step(action)
+        self.update(obs)
+        obs = self.normalize(obs)
+        return obs, reward, done, truncated, info
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self.update(obs)
+        obs = self.normalize(obs)
+        return obs, info
+
+    def update(self, x):
+        batch_mean = np.mean(x, axis=0)
+        batch_var = np.var(x, axis=0)
+        batch_count = 1
+        self.update_from_moments(batch_mean, batch_var, batch_count)
+
+    def update_from_moments(self, batch_mean, batch_var, batch_count):
+        delta = batch_mean - self.mean
+        tot_count = self.count + batch_count
+        
+        new_mean = self.mean + delta * batch_count / tot_count
+        m_a = self.var * self.count
+        m_b = batch_var * batch_count
+        M2 = m_a + m_b + np.square(delta) * self.count * batch_count / tot_count
+        new_var = M2 / tot_count
+        
+        self.mean = new_mean
+        self.var = new_var
+        self.count = tot_count
+
+    def normalize(self, obs):
+        return (obs - self.mean) / (np.sqrt(self.var) + 1e-8)
+    
+    def save_stats(self, path):
+        with open(path, 'wb') as f:
+            pickle.dump({'mean': self.mean, 'var': self.var, 'count': self.count}, f)
+            
+    def load_stats(self, path):
+        with open(path, 'rb') as f:
+            data = pickle.load(f)
+            self.mean = data['mean']
+            self.var = data['var']
+            self.count = data['count']
 
 # Buffer classes taken from homework 2
 
