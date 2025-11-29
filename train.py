@@ -5,6 +5,7 @@ from tensorboardX import SummaryWriter
 from simulator_v2 import AttitudeControlEnv
 from agent import DDPGAgent, ActorCriticAgent, TD3Agent, SACAgent
 from ppo_agent import PPOAgent
+from utils import NormalizationWrapper
 import time
 from datetime import datetime
 import argparse
@@ -63,9 +64,6 @@ PLATEAU_EPISODES = WARMUP_EPISODES + RAMP_EPISODES
 gatekeeper_difficulty = 0.1  # Initial difficulty for gatekeeping
 GATEKEEPER_STEP = 0.005
 GATEKEEPER_DECAY = 0.001
-gatekeeper_difficulty = 0.1  # Initial difficulty for gatekeeping
-GATEKEEPER_STEP = 0.005
-GATEKEEPER_DECAY = 0.001
 SUCCESS_THRESHOLD = 300  # Reward to consider an episode successful
 
 # ============================
@@ -94,6 +92,7 @@ if not os.path.exists(current_run_model_dir):
 # Environment & Agent Setup
 # ============================
 env = AttitudeControlEnv(steps=MAX_STEPS, magnetic_model=MAGNETIC_MODEL)
+env = NormalizationWrapper(env)
 state_dim = env.observation_space.shape[0]
 action_dim = env.action_space.shape[0]
 max_action = float(env.action_space.high[0])
@@ -106,7 +105,7 @@ elif agent_type == "ddpg":
 elif agent_type == "td3":
     agent = TD3Agent(state_dim, action_dim, max_action)
 elif agent_type == "ppo":
-    agent = PPOAgent(state_dim, action_dim, max_action)
+    agent = PPOAgent(state_dim, action_dim, max_action=1.0)
 elif agent_type == "sac":
     agent = SACAgent(state_dim, action_dim, max_action)
 else:
@@ -118,6 +117,10 @@ start_episode = 1
 if args.load_model:
     try:
         agent.load(args.load_model)
+        stats_path = args.load_model.replace(".pth", "_stats.pkl")
+        if os.path.exists(stats_path):
+            env.load_stats(stats_path)
+            print("Loaded normalization statistics")
         
         # Try to extract episode number from filename for logging continuity
         match = re.search(r'ep(\d+)', args.load_model)
@@ -172,20 +175,11 @@ for episode in range(start_episode, EPISODES + 1):
         ep_omega = 0
         ep_power = 0
         ep_bonus = 0
-        ep_orient = 0
-        ep_omega = 0
-        ep_power = 0
-        ep_bonus = 0
         
         for step in range(MAX_STEPS):
             action = agent.select_action(state) 
 
             next_state, reward, done, truncated, info = env.step(action)
-
-            ep_orient += info.get("reward_orient", 0)
-            ep_omega += info.get("reward_omega", 0)
-            ep_power += info.get("reward_act", 0)
-            ep_bonus += info.get("reward_bonus", 0)
 
             ep_orient += info.get("reward_orient", 0)
             ep_omega += info.get("reward_omega", 0)
@@ -200,17 +194,15 @@ for episode in range(start_episode, EPISODES + 1):
             if done or truncated:
                 break
 
-        # Only update if buffer is full enough
-        if len(agent.buffer.rewards) >= PPO_UPDATE_TIMESTEPS:
-            done_bool = done and not truncated
-            metrics = agent.update(next_state, done_bool)
+        done_bool = done and not truncated
+        metrics = agent.update(next_state, done_bool)
             
-            # Logging
-            if metrics:
-                writer.add_scalar("Loss/Total", metrics["loss"], episode)
-                writer.add_scalar("Loss/Value", metrics["val_loss"], episode)
-                writer.add_scalar("Loss/Entropy", metrics["entropy"], episode)
-                total_ppo_loss = metrics["loss"]
+        # Logging
+        if metrics:
+            writer.add_scalar("Loss/Total", metrics["loss"], episode)
+            writer.add_scalar("Loss/Value", metrics["val_loss"], episode)
+            writer.add_scalar("Loss/Entropy", metrics["entropy"], episode)
+            total_ppo_loss = metrics["loss"]
 
         writer.add_scalar("Components/Orient", ep_orient, episode)
         writer.add_scalar("Components/Omega", ep_omega, episode)
@@ -265,7 +257,6 @@ for episode in range(start_episode, EPISODES + 1):
 
     if args.curriculum == "gatekeeping":
         if success:
-            gatekeeper_difficulty = min(0.5, gatekeeper_difficulty + GATEKEEPER_STEP)
             gatekeeper_difficulty = min(0.5, gatekeeper_difficulty + GATEKEEPER_STEP)
         else:
             gatekeeper_difficulty = max(0.1, gatekeeper_difficulty - GATEKEEPER_DECAY)
