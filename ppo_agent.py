@@ -81,7 +81,7 @@ class ActorCritic(nn.Module):
         return action_logprobs, state_values, dist_entropy
 
 class PPOAgent:
-    def __init__(self, state_dim, action_dim, max_action, lr=3e-4, gamma=0.99, K_epochs=10, eps_clip=0.2, batch_size=64):
+    def __init__(self, state_dim, action_dim, max_action, lr=1e-4, gamma=0.99, K_epochs=20, eps_clip=0.2, batch_size=64):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.gamma = gamma
         self.eps_clip = eps_clip
@@ -207,11 +207,15 @@ class PPOAgent:
         self.policy_old.load_state_dict(self.policy.state_dict())
         self.buffer.clear()
 
+        with torch.no_grad():
+            avg_std = torch.exp(self.policy.action_log_std).mean().item()
+
         n_updates = self.K_epochs * (dataset_size / self.batch_size)
         return {
             "loss": avg_loss / n_updates,
             "val_loss": avg_val_loss / n_updates,
-            "entropy": avg_entr_loss / n_updates
+            "entropy": avg_entr_loss / n_updates,
+            "sigma": avg_std
         }
     
     def save(self, directory, filename):
