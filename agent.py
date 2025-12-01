@@ -404,7 +404,7 @@ class SACAgent:
         action_dim,
         max_action,
         gamma=0.99,
-        tau=0.005,
+        tau=0.003,
         actor_lr=3e-4,
         critic_lr=3e-4,
         alpha=0.2,

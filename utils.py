@@ -4,6 +4,39 @@ import random
 from collections import deque
 import gymnasium as gym
 import pickle
+from numba import jit
+
+@jit(nopython=True)
+def retrieve_indices_numba(tree, values, capacity):
+    """
+    Vectorized tree search using Numba.
+    Walks down the tree to find the leaf index for each value in 'values'.
+    """
+    num_samples = len(values)
+    indices = np.zeros(num_samples, dtype=np.int64)
+    tree_len = len(tree)
+    
+    for i in range(num_samples):
+        v = values[i]
+        idx = 0
+        
+        while True:
+            left = 2 * idx + 1
+            right = left + 1
+            
+            if left >= tree_len:
+                break
+            
+            left_val = tree[left]
+            if v <= left_val:
+                idx = left
+            else:
+                v -= left_val
+                idx = right
+                
+        indices[i] = idx
+        
+    return indices
 
 class ReplayBuffer:
     def __init__(self, max_size=1e6):
@@ -30,7 +63,6 @@ class SumTree:
     def __init__(self, capacity):
         self.capacity = int(capacity)
         self.tree = np.zeros(2 * capacity - 1)
-        self.data = np.zeros(capacity, dtype=object)
         self.n_entries = 0
         self.write = 0
 
@@ -40,100 +72,97 @@ class SumTree:
         if parent != 0:
             self._propagate(parent, change)
 
-    def _retrieve(self, idx, s):
-        left = 2 * idx + 1
-        right = left + 1
-        if left >= len(self.tree):
-            return idx
-        if s <= self.tree[left]:
-            return self._retrieve(left, s)
-        else:
-            return self._retrieve(right, s - self.tree[left])
-
     def total(self):
         return self.tree[0]
 
-    def add(self, p, data):
+    def add(self, p):
         idx = self.write + self.capacity - 1
-        self.data[self.write] = data
         self.update(idx, p)
         self.write += 1
         if self.write >= self.capacity:
             self.write = 0
         if self.n_entries < self.capacity:
             self.n_entries += 1
+        return self.write - 1
 
     def update(self, idx, p):
         change = p - self.tree[idx]
         self.tree[idx] = p
         self._propagate(idx, change)
 
-    def get(self, s):
-        idx = self._retrieve(0, s)
-        data_idx = idx - self.capacity + 1
-        return (idx, self.tree[idx], self.data[data_idx])
+    def get_batch(self, s):
+        """
+        Vectorized retrieval using Numba.
+        Returns:
+            tree_indices: The indices in the tree array
+            priorities: The priority values at those indices
+            data_indices: The indices to map back to the ReplayBuffer storage
+        """
+        idx = retrieve_indices_numba(self.tree, s, self.capacity)
+        data_idxs = idx - self.capacity + 1
+        priorities = self.tree[idx]
+        
+        return idx, priorities, data_idxs
     
 class PrioritizedReplayBuffer:
     def __init__(self, capacity, alpha=0.6, beta=0.4, beta_increment_per_sampling=0.001, eps=1e-5):
         self.tree = SumTree(capacity)
         self.capacity = capacity
-        self.alpha = alpha  # Prioritization exponent
-        self.beta = beta    # Importance sampling exponent
+        self.alpha = alpha
+        self.beta = beta
         self.beta_increment_per_sampling = beta_increment_per_sampling
-        self.eps = eps      # Small value to ensure non-zero priority
+        self.eps = eps
         self.max_priority = 1.0
+        self.states = None
+        self.actions = None
+        self.rewards = None
+        self.next_states = None
+        self.dones = None
 
     def push(self, state, action, reward, next_state, done):
-        """Add a new experience with maximal priority."""
-        experience = (state, action, reward, next_state, done)
-        self.tree.add(self.max_priority, experience)
+        if self.states is None:
+            self.states = np.zeros((self.capacity, *state.shape), dtype=np.float32)
+            self.actions = np.zeros((self.capacity, *action.shape), dtype=np.float32)
+            self.rewards = np.zeros((self.capacity, 1), dtype=np.float32)
+            self.next_states = np.zeros((self.capacity, *next_state.shape), dtype=np.float32)
+            self.dones = np.zeros((self.capacity, 1), dtype=np.float32)
+        idx = self.tree.write
+        self.tree.add(self.max_priority)
+        self.states[idx] = state
+        self.actions[idx] = action
+        self.rewards[idx] = reward
+        self.next_states[idx] = next_state
+        self.dones[idx] = done
 
     def sample(self, batch_size):
-        """Sample a batch, returning experiences, indices, and IS weights."""
-        batch = []
-        idxs = []
         segment = self.tree.total() / batch_size
-        priorities = []
-
+        bounds = np.arange(batch_size) * segment
+        s = np.random.uniform(bounds, bounds + segment)
+        tree_idxs, priorities, data_idxs = self.tree.get_batch(s)
         self.beta = np.min([1., self.beta + self.beta_increment_per_sampling])
-
-        for i in range(batch_size):
-            a = segment * i
-            b = segment * (i + 1)
-            s = random.uniform(a, b)
-            (idx, p, data) = self.tree.get(s)
-            
-            if data != 0:
-                priorities.append(p)
-                batch.append(data)
-                idxs.append(idx)
-
-        sampling_probabilities = np.array(priorities) / self.tree.total()
+        sampling_probabilities = priorities / self.tree.total()
         is_weights = np.power(self.tree.n_entries * sampling_probabilities, -self.beta)
         is_weights /= is_weights.max()
+        idx = data_idxs % self.capacity
         
-        state, action, reward, next_state, done = map(np.stack, zip(*batch))
+        b_state = torch.FloatTensor(self.states[idx])
+        b_action = torch.FloatTensor(self.actions[idx])
+        b_reward = torch.FloatTensor(self.rewards[idx])
+        b_next_state = torch.FloatTensor(self.next_states[idx])
+        b_done = torch.FloatTensor(self.dones[idx])
+        b_weights = torch.FloatTensor(is_weights).unsqueeze(1)
 
         return (
-            (
-                torch.FloatTensor(state),
-                torch.FloatTensor(action),
-                torch.FloatTensor(reward).unsqueeze(1),
-                torch.FloatTensor(next_state),
-                torch.FloatTensor(done).unsqueeze(1),
-            ),
-            idxs,
-            torch.FloatTensor(is_weights).unsqueeze(1)
+            (b_state, b_action, b_reward, b_next_state, b_done),
+            tree_idxs,
+            b_weights
         )
 
     def update_priorities(self, batch_indices, td_errors):
-        """Update priorities of sampled transitions."""
         priorities = (np.abs(td_errors) + self.eps) ** self.alpha
-        
         for idx, priority in zip(batch_indices, priorities):
             self.tree.update(idx, priority)
         
-        # Update max priority for new samples
         if priorities.max() > self.max_priority:
             self.max_priority = priorities.max()
 
