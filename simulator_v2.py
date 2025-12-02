@@ -317,10 +317,12 @@ class AttitudeControlEnv(gym.Env):
         self.stable_steps_counter = 0
         self.scale = 0.1
 
+        self.prev_angle_error = 0.0
+
         # SIMULATION TIME PARAMETERS
         self.sim_epoch = datetime(2024, 1, 1, 0, 0, 0) # Set a start date for the simulation
         self.sim_time = 0.0 # Seconds from epoch
-        self.h = 1/10; self.frameskip_num = 10
+        self.h = 1/20; self.frameskip_num = 20
         self.max_angle_slew = 30.; self.min_angle_slew = 0.
         high = np.ones(15, dtype=np.float32)
         self.observation_space = spaces.Box(-high, high, dtype=np.float32)
@@ -361,12 +363,12 @@ class AttitudeControlEnv(gym.Env):
         # SATELLITE PARAMETERS
         mass = 1.33 # kg
         side_length = 0.1 # meters
-        I_val = (1/6) * mass * side_length**2 # assume symmetry for now
+        I_val = (1/6) * mass * side_length**2 # assume symmetry for now, having enough trouble training as is
         self.I = np.array([I_val, I_val, I_val])
 
         # MAGNETORQUER PARAMETERS
         self.max_dipole_moment = 1.0 # A·m²
-        self.remanence_factor = 0.9 # ~10 second lag time
+        self.remanence_factor = 0.37 # ~1 second lag time
         self.actual_dipole = np.array([0., 0., 0.])
         
         # Action space: magnetic dipole moment for each of the 3 axes
@@ -431,7 +433,7 @@ class AttitudeControlEnv(gym.Env):
         self.nsteps += 1
         
         # Normalize vectors (expected to be between -1.0 and 1.0)
-        omega_normalized = self.omega / self.OMEGA_NORM
+        omega_normalized = np.clip(self.omega / self.OMEGA_NORM, -5.0, 5.0)
         B_normalized = self.B_body / self.B_NORM
         dipole_normalized = self.actual_dipole / self.max_dipole_moment
 
@@ -459,6 +461,7 @@ class AttitudeControlEnv(gym.Env):
 
         # Define Terminal (Done) Conditions
         done = bool(
+            omega_magnitude > self.max_ang_velo or
             self.stable_steps_counter >= self.required_stable_steps or
             self.nsteps >= self.max_episode_steps
         )
@@ -466,37 +469,33 @@ class AttitudeControlEnv(gym.Env):
         # Calculate Per-Step Penalties
         w_angle = 1.0 
         w_omega = 0.5
-        w_power = 0.001
+        w_power = - 0.001
         w_stability = 4
-        
+
         # Normalize each penalty by its maximum possible value.
         # Max angle error is pi radians.
         max_angle_error_sq = np.pi**2
         # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
-        r_orient = 0.4 * (1 - curr_angle_error / np.pi) + 0.6 * np.exp(-5.0 * (curr_angle_error / np.pi)**2)
+        # r_orient = 1 - curr_angle_error / np.pi
+        r_orient = w_angle * np.exp(-5.0 * (curr_angle_error / np.pi)**2)
 
         # Max omega is self.max_ang_velo.
         max_omega_sq = self.max_ang_velo**2
         # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
         # r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
-        r_omega = np.clip(1 - curr_angle_error / np.deg2rad(20), 0.0, 1.0) * np.exp(-10.0 * (omega_magnitude / self.max_ang_velo)**2)
+        r_omega = w_omega * np.exp(-5.0 * (omega_magnitude / self.max_ang_velo)**2)
 
         # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
         max_power_sq = 3.0 
         # penalty_power = w_power * (np.linalg.norm(action)**2 / max_power_sq)
-        r_act = (np.linalg.norm(action)**2 / max_power_sq)
+        r_act = w_power * (np.linalg.norm(action)**2 / max_power_sq)
 
         # The agent gets a +1 reward for being stable, otherwise it's penalized.
         # reward = 1.0 if is_stable else -(penalty_angle + penalty_omega + penalty_power + living_penalty)
-        reward = w_omega * r_omega + w_angle * r_orient - w_power * r_act
+        reward = r_orient + r_omega + r_act
 
         if is_stable:
             reward += 2.0
-
-        if omega_magnitude > self.max_ang_velo:
-            # reward function here
-            overshot = omega_magnitude - self.max_ang_velo
-            reward -= 100 * overshot
 
         # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
         TERMINAL_REWARD_SCALE = 500
@@ -505,12 +504,16 @@ class AttitudeControlEnv(gym.Env):
 
         if done and self.steps_beyond_done is None:
             self.steps_beyond_done = 0
-                
-            if self.stable_steps_counter >= self.required_stable_steps:
+            
+            if omega_magnitude > self.max_ang_velo:
+                # Failure penalty is a large, fixed negative value.
+                reward -= TERMINAL_REWARD_SCALE
+
+            elif self.stable_steps_counter >= self.required_stable_steps:
                 # Success bonus keeps the incentive for speed, but is scaled.
                 time_bonus = self.max_episode_steps - self.nsteps
                 reward += TERMINAL_REWARD_SCALE + 4.0 * time_bonus # finishing fast gives higher reward than continuing
-                
+
             elif self.nsteps >= self.max_episode_steps:
                 # Timeout penalty is a medium, fixed negative value.
                 truncated = True
@@ -527,16 +530,16 @@ class AttitudeControlEnv(gym.Env):
             reward = 0.0
 
         info = {
-            "reward_orient": w_angle * r_orient,
-            "reward_omega": w_omega * r_omega,
-            "reward_act": w_power * r_act,
+            "reward_orient": r_orient,
+            "reward_omega": r_omega,
+            "reward_act": r_act,
             "reward_bonus": 2.0 if is_stable else 0.0,
             "angle_error_deg": np.rad2deg(curr_angle_error),
             "omega_mag": omega_magnitude
         }
                 
-        return self.state, reward * 0.1, done, truncated, info # scale rewards
-
+        return self.state, reward, done, truncated, info
+    
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.nsteps = 0
@@ -548,6 +551,7 @@ class AttitudeControlEnv(gym.Env):
             self.scale = options['omega_scale']
         max_initial_omega = self.scale * self.max_ang_velo
         self.omega = self.np_random.uniform(low=-max_initial_omega, high=max_initial_omega, size=(3,))
+        self.prev_omega_vector = self.omega
 
         # Randomize Orbital Parameters for Magnetic Field Diversity
         # Randomize altitude (+/- 50km around nominal 550km)
@@ -572,8 +576,9 @@ class AttitudeControlEnv(gym.Env):
         # Reset dipole moment
         self.actual_dipole = np.array([0., 0., 0.])
 
-        # Create a random initial orientation
-        goal_aa = randomAxisAngle(self.min_angle_slew, self.max_angle_slew)
+        # Create a random initial orientation (changed to also scale)
+        max_initial_angle = self.min_angle_slew + (self.max_angle_slew - self.min_angle_slew) * self.scale
+        goal_aa = randomAxisAngle(0, max_initial_angle)
         self.q_attitude = axisAngleToQuat(goal_aa)
         
         # Calculate initial magnetic field for the first state
@@ -591,12 +596,15 @@ class AttitudeControlEnv(gym.Env):
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
 
         # Normalize vectors (expected to be between -1.0 and 1.0)
-        omega_normalized = self.omega / self.OMEGA_NORM
+        omega_normalized = np.clip(self.omega / self.OMEGA_NORM, -5.0, 5.0)
         B_normalized = self.B_body / self.B_NORM
         dipole_normalized = self.actual_dipole / self.max_dipole_moment
         
         if self.q_attitude[3] < 0:
             self.q_attitude = -self.q_attitude
+
+        curr_angle_error = 2 * np.arccos(np.clip(self.q_attitude[3], -1.0, 1.0))
+        self.prev_angle_error = curr_angle_error
 
         rot_matrix = quat_to_rot_matrix(self.q_attitude)
         obs_orientation = rot_matrix[:, :2].flatten()

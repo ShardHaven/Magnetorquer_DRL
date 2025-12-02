@@ -35,7 +35,7 @@ parser.add_argument("--agent", type=str, default="ddpg", help="Type of agent to 
 parser.add_argument("--load-model", type=str, default=None, help="Full path to a saved .pth model file to load (e.g., ./models/run_1/ppo_ep500.pth).")
 parser.add_argument("--log-dir", type=str, default=None, help="TensorBoard log directory to resume logging to.")
 parser.add_argument("--episodes", type=int, default=1000, help="Number of training episodes")
-parser.add_argument("--max-steps", type=int, default=2000, help="Maximum steps per episode")
+parser.add_argument("--max-steps", type=int, default=2048, help="Maximum steps per episode")
 parser.add_argument("--batch-size", type=int, default=256, help="Batch size for training")
 parser.add_argument("--save-interval", type=int, default=250, help="Interval (episodes) to save model")
 parser.add_argument("--base-log-dir", type=str, default="./runs", help="Base directory for TensorBoard logs")
@@ -61,10 +61,10 @@ WARMUP_EPISODES = int(0.05 * EPISODES)
 RAMP_EPISODES = int(0.45 * EPISODES)
 PLATEAU_EPISODES = WARMUP_EPISODES + RAMP_EPISODES
 
-gatekeeper_difficulty = 0.0 # Initial difficulty for gatekeeping
+gatekeeper_difficulty = 0.05 # Initial difficulty for gatekeeping
 GATEKEEPER_STEP = 0.005
 GATEKEEPER_DECAY = 0.001
-SUCCESS_THRESHOLD = 300  # Reward to consider an episode successful
+SUCCESS_THRESHOLD = 3000  # Reward to consider an episode successful
 
 # ============================
 # Directory Setup
@@ -93,6 +93,7 @@ if not os.path.exists(current_run_model_dir):
 # ============================
 env = AttitudeControlEnv(steps=MAX_STEPS, magnetic_model=MAGNETIC_MODEL)
 env = NormalizationWrapper(env)
+# add stacking here?
 state_dim = env.observation_space.shape[0]
 action_dim = env.action_space.shape[0]
 max_action = float(env.action_space.high[0])
@@ -148,6 +149,7 @@ noise_scheduler = ExplorationNoiseDecay(start=0.3, end=0.05, decay_episodes=int(
 # ============================
 # Training Loop
 # ============================
+step_counter = 1
 for episode in range(start_episode, EPISODES + 1):
     start_time = time.time()
     
@@ -177,6 +179,7 @@ for episode in range(start_episode, EPISODES + 1):
         ep_bonus = 0
         
         for step in range(MAX_STEPS):
+            step_counter += 1
             action = agent.select_action(state) 
 
             next_state, reward, done, truncated, info = env.step(action)
@@ -191,18 +194,19 @@ for episode in range(start_episode, EPISODES + 1):
             episode_reward += reward
             state = next_state
 
+            if step_counter % PPO_UPDATE_TIMESTEPS == 0:
+                done_bool = done and not truncated
+                metrics = agent.update(next_state, done_bool)
+                total_ppo_loss = metrics["loss"]
+                
+                # Log training metrics immediately
+                writer.add_scalar("Loss/Total", metrics["loss"], step_counter)
+                writer.add_scalar("Loss/Value", metrics["val_loss"], step_counter)
+                writer.add_scalar("Loss/Entropy", metrics["entropy"], step_counter)
+                writer.add_scalar("Noise/Sigma", metrics["sigma"], step_counter)
+
             if done or truncated:
                 break
-
-        done_bool = done and not truncated
-        metrics = agent.update(next_state, done_bool)
-            
-        # Logging
-        if metrics:
-            writer.add_scalar("Loss/Total", metrics["loss"], episode)
-            writer.add_scalar("Loss/Value", metrics["val_loss"], episode)
-            writer.add_scalar("Loss/Entropy", metrics["entropy"], episode)
-            total_ppo_loss = metrics["loss"]
 
         writer.add_scalar("Components/Orient", ep_orient, episode)
         writer.add_scalar("Components/Omega", ep_omega, episode)
@@ -213,19 +217,30 @@ for episode in range(start_episode, EPISODES + 1):
         output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | Loss: {total_ppo_loss:.4f} | Scale: {curriculum_scale:.2f}"
 
     # ===================================================================================
-    # OFF-POLICY (TD3, DDPG) TRAINING LOGIC
+    # OFF-POLICY (TD3, DDPG, SAC) TRAINING LOGIC
     # ===================================================================================
     else:
         total_actor_loss = 0
         total_critic_loss = 0
         train_steps = 0
+
+        ep_orient = 0
+        ep_omega = 0
+        ep_power = 0
+        ep_bonus = 0
         
         for step in range(MAX_STEPS):
             current_noise = noise_scheduler.get_noise(episode)
             action = agent.select_action(state, noise_std=current_noise)
             
             next_state, reward, done, truncated, info = env.step(action)
-            agent.replay_buffer.push(state, action, reward, next_state, float(done))
+
+            ep_orient += info.get("reward_orient", 0)
+            ep_omega += info.get("reward_omega", 0)
+            ep_power += info.get("reward_act", 0)
+            ep_bonus += info.get("reward_bonus", 0)
+
+            agent.replay_buffer.push(state, action, reward, next_state, float(done and not truncated))
             actor_loss, critic_loss = agent.train(batch_size=BATCH_SIZE)
 
             if actor_loss is not None:
@@ -240,6 +255,11 @@ for episode in range(start_episode, EPISODES + 1):
                 break
         
         writer.add_scalar("Noise/Exploration_Std", current_noise, episode)
+        writer.add_scalar("Components/Orient", ep_orient, episode)
+        writer.add_scalar("Components/Omega", ep_omega, episode)
+        writer.add_scalar("Components/Power", ep_power, episode)
+        writer.add_scalar("Components/Bonus", ep_bonus, episode)
+        writer.add_scalar("Components/FinalAngleError", info["angle_error_deg"], episode)
         if train_steps > 0:
             avg_actor_loss = total_actor_loss / train_steps
             avg_critic_loss = total_critic_loss / train_steps
@@ -259,7 +279,7 @@ for episode in range(start_episode, EPISODES + 1):
         if success:
             gatekeeper_difficulty = min(0.5, gatekeeper_difficulty + GATEKEEPER_STEP)
         else:
-            gatekeeper_difficulty = max(0, gatekeeper_difficulty - GATEKEEPER_DECAY)
+            gatekeeper_difficulty = max(0.05, gatekeeper_difficulty - GATEKEEPER_DECAY)
 
     end_time = time.time()
     elapsed_time = end_time - start_time
