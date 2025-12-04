@@ -10,6 +10,7 @@ import time
 from datetime import datetime
 import argparse
 import re
+from gymnasium.wrappers import FrameStackObservation, FlattenObservation
 
 # ==========================================================
 # Exploration Noise Decay Utility
@@ -69,7 +70,6 @@ SUCCESS_THRESHOLD = 3000  # Reward to consider an episode successful
 # ============================
 # Directory Setup
 # ============================
-
 # Generate a unique Run ID based on time
 timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 run_name = f"{args.agent}_{timestamp}"
@@ -93,7 +93,8 @@ if not os.path.exists(current_run_model_dir):
 # ============================
 env = AttitudeControlEnv(steps=MAX_STEPS, magnetic_model=MAGNETIC_MODEL)
 env = NormalizationWrapper(env)
-# add stacking here?
+env = FrameStackObservation(env, stack_size=4)
+env = FlattenObservation(env)
 state_dim = env.observation_space.shape[0]
 action_dim = env.action_space.shape[0]
 max_action = float(env.action_space.high[0])
@@ -120,7 +121,7 @@ if args.load_model:
         agent.load(args.load_model)
         stats_path = args.load_model.replace(".pth", "_stats.pkl")
         if os.path.exists(stats_path):
-            env.load_stats(stats_path)
+            env.get_wrapper_attr('load_stats')(stats_path)
             print("Loaded normalization statistics")
         
         # Try to extract episode number from filename for logging continuity
@@ -292,7 +293,10 @@ for episode in range(start_episode, EPISODES + 1):
         filename_base = f"{agent_type}_ep{episode}"
         agent.save(directory=current_run_model_dir, filename=filename_base)
         stats_path = os.path.join(current_run_model_dir, f"{filename_base}_stats.pkl")
-        env.save_stats(stats_path)
+        try:
+            env.get_wrapper_attr('save_stats')(stats_path)
+        except AttributeError:
+            print("Warning: Could not find save_stats method in environment wrappers.")
 
 env.close()
 writer.close()

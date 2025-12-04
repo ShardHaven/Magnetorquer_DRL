@@ -9,6 +9,9 @@ import os
 import sys
 from utils import NormalizationWrapper
 
+# --- ADDED IMPORTS ---
+from gymnasium.wrappers import FrameStackObservation, FlattenObservation
+
 # Helper function to convert Quaternion to Euler (Roll, Pitch, Yaw)
 def quat_to_euler_angles_deg(q):
     x, y, z, w = q[0], q[1], q[2], q[3]
@@ -81,32 +84,35 @@ class SatelliteRenderer:
         print(f"Starting recording: {self.filename}")
         self.plotter.open_movie(self.filename, framerate=30, quality=5)
         
+        # Reset the environment
         state, _ = self.env.reset()
         
+        # --- MODIFIED: Access physics directly from unwrapped env ---
+        # The 'state' variable is now a flattened stack of 60 items. 
+        # extracting B-field from it is messy. It's safer to get the 
+        # true ground truth from the simulator class directly.
         q_attitude = self.env.unwrapped.q_attitude
-        b_body = state[9:12] 
+        b_body = self.env.unwrapped.B_body # This is always the current frame's B-field
         
         self.update_frame(q_attitude, b_body, np.zeros(3))
         self.plotter.write_frame()
         
         for step in range(max_steps):
             # Agent Inference
-            # Use evaluate=True for deterministic action if supported
             try:
                 action = agent.select_action(state, evaluate=True)
             except TypeError:
                 action = agent.select_action(state)
             
-            # Ensure action is numpy
             if isinstance(action, torch.Tensor):
                 action = action.cpu().detach().numpy()
             
             next_state, reward, done, truncated, _ = self.env.step(action)
             
             q_attitude = self.env.unwrapped.q_attitude
-            b_body = next_state[9:12]
+            b_body = self.env.unwrapped.B_body
             dipole = self.env.unwrapped.actual_dipole
-            torque = np.cross(dipole, self.env.unwrapped.B_body)
+            torque = np.cross(dipole, b_body)
             
             self.update_frame(q_attitude, b_body, torque)
             self.plotter.write_frame()
@@ -149,6 +155,7 @@ class SatelliteRenderer:
         self.axis_y.orientation = euler
         self.axis_z.orientation = euler
         
+        # Scale vectors for visualization
         b_scaled = b_body / (np.linalg.norm(b_body) + 1e-9) * 0.15
         t_scaled = torque_body / (np.linalg.norm(torque_body) + 1e-9) * 0.15
         
@@ -161,8 +168,7 @@ class SatelliteRenderer:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    # Note: For SAC/DDPG, provide the path without the extension (e.g. models/run1/sac_ep1000)
-    parser.add_argument("--model", type=str, required=True, help="Path to model (for SAC/DDPG, exclude .pth extension)")
+    parser.add_argument("--model", type=str, required=True, help="Path to model")
     parser.add_argument("--agent", type=str, default="ppo", choices=["ppo", "sac", "ddpg", "td3"], help="Type of agent used for training.")
     parser.add_argument("--steps", type=int, default=1000, help="Steps to record")
     parser.add_argument("--output", type=str, default=None, help="Optional: Override output filename")
@@ -189,12 +195,23 @@ if __name__ == "__main__":
 
     print(f"Video will be saved to: {final_output_path}")
 
-    # Setup Env
+    # =========================================================================
+    # SETUP ENV WITH EXACT SAME WRAPPERS AS TRAINING
+    # =========================================================================
     env = AttitudeControlEnv(steps=args.steps, magnetic_model='dipole')
+    
+    # 1. Normalization
     env = NormalizationWrapper(env)
     
+    # 2. Frame Stacking (The missing piece that caused size mismatch)
+    env = FrameStackObservation(env, stack_size=4)
+    
+    # 3. Flattening
+    env = FlattenObservation(env)
+    
+    # =========================================================================
+
     # Load Statistics
-    # Robust check for stats file: check with and without .pth replacement
     if args.model.endswith('.pth'):
         stats_path = args.model.replace(".pth", "_stats.pkl")
     else:
@@ -202,16 +219,20 @@ if __name__ == "__main__":
         
     if os.path.exists(stats_path):
         print(f"Loading normalization stats from {stats_path}...")
-        env.load_stats(stats_path)
+        # Use get_wrapper_attr because env is wrapped multiple times
+        try:
+            env.get_wrapper_attr('load_stats')(stats_path)
+        except AttributeError:
+             print("Warning: Could not find load_stats in wrappers.")
     else:
         print("WARNING: No statistics file found! Agent behavior will be erratic.")
 
     # Agent Dimensions
-    state_dim = env.observation_space.shape[0]
+    state_dim = env.observation_space.shape[0] # Should now be 60 (15 * 4)
     action_dim = env.action_space.shape[0]
     max_action = float(env.action_space.high[0])
     
-    print(f"Initializing agent of type: {args.agent.upper()}")
+    print(f"Initializing agent with State Dim: {state_dim}, Action Dim: {action_dim}")
     
     if args.agent == "ppo":
         agent = PPOAgent(state_dim, action_dim, max_action)
@@ -229,7 +250,6 @@ if __name__ == "__main__":
         directory = os.path.dirname(args.model)
         filename = os.path.basename(args.model)
         
-        # Handle case if directory is empty (file in current dir)
         if directory == "":
             directory = "."
             
@@ -237,13 +257,8 @@ if __name__ == "__main__":
         try:
             agent.load(directory, filename)
         except FileNotFoundError:
-            print("Load failed. Ensure you provided the path prefix WITHOUT '_actor.pth'")
-            print(f"Looking for: {os.path.join(directory, filename + '_actor.pth')}")
+            print("Load failed.")
             sys.exit(1)
-            
-    else:
-        raise ValueError(f"Unsupported agent type: {args.agent}")
 
-    # Run Renderer
     renderer = SatelliteRenderer(env, filename=final_output_path)
     renderer.record_episode(agent, max_steps=args.steps)

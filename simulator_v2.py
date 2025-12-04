@@ -82,10 +82,8 @@ def axisAngleToQuat(axis_angle):
     return np.array([q1, q2, q3, q4])
 
 @jit(nopython = True)
-def getOmegaDot(omega, torque, I):
+def getOmegaDot(omega, torque, Imat, Imat_inv):
     """Calculates the derivative of the angular velocity vector."""
-    Imat = np.diag(I)
-    Imat_inv = np.diag(1.0 / I)
     Iw = Imat @ omega
     omega_dot = Imat_inv @ (torque - np.cross(omega, Iw))
     return omega_dot
@@ -103,21 +101,23 @@ def RK4_omega_quat(h, omega0, q0, torque, I):
     """Integrates the satellite dynamics using RK4."""
     k_w = np.zeros((3, 4))
     k_q = np.zeros((4, 4))
+    Imat = np.diag(I)
+    Imat_inv = np.diag(1.0 / I)
 
     # K1
-    k_w[:, 0] = h * getOmegaDot(omega0, torque, I)
+    k_w[:, 0] = h * getOmegaDot(omega0, torque, Imat, Imat_inv)
     k_q[:, 0] = h * getQDot(omega0, q0)
 
     # K2
-    k_w[:, 1] = h * getOmegaDot(omega0 + 0.5 * k_w[:, 0], torque, I)
+    k_w[:, 1] = h * getOmegaDot(omega0 + 0.5 * k_w[:, 0], torque, Imat, Imat_inv)
     k_q[:, 1] = h * getQDot(omega0 + 0.5 * k_w[:, 0], q0 + 0.5 * k_q[:, 0])
     
     # K3
-    k_w[:, 2] = h * getOmegaDot(omega0 + 0.5 * k_w[:, 1], torque, I)
+    k_w[:, 2] = h * getOmegaDot(omega0 + 0.5 * k_w[:, 1], torque, Imat, Imat_inv)
     k_q[:, 2] = h * getQDot(omega0 + 0.5 * k_w[:, 1], q0 + 0.5 * k_q[:, 1])
 
     # K4
-    k_w[:, 3] = h * getOmegaDot(omega0 + k_w[:, 2], torque, I)
+    k_w[:, 3] = h * getOmegaDot(omega0 + k_w[:, 2], torque, Imat, Imat_inv)
     k_q[:, 3] = h * getQDot(omega0 + k_w[:, 2], q0 + k_q[:, 2])
 
     # Update
@@ -367,7 +367,7 @@ class AttitudeControlEnv(gym.Env):
         self.I = np.array([I_val, I_val, I_val])
 
         # MAGNETORQUER PARAMETERS
-        self.max_dipole_moment = 1.0 # A·m²
+        self.max_dipole_moment = 0.2 # A·m²
         self.remanence_factor = 0.37 # ~1 second lag time
         self.actual_dipole = np.array([0., 0., 0.])
         
@@ -433,7 +433,7 @@ class AttitudeControlEnv(gym.Env):
         self.nsteps += 1
         
         # Normalize vectors (expected to be between -1.0 and 1.0)
-        omega_normalized = np.clip(self.omega / self.OMEGA_NORM, -5.0, 5.0)
+        omega_normalized = np.clip(self.omega / self.OMEGA_NORM, -2.0, 2.0)
         B_normalized = self.B_body / self.B_NORM
         dipole_normalized = self.actual_dipole / self.max_dipole_moment
 
@@ -451,7 +451,7 @@ class AttitudeControlEnv(gym.Env):
 
         # Success conditions
         angle_success_threshold = np.deg2rad(10.0)
-        omega_success_threshold = np.deg2rad(3.0)
+        omega_success_threshold = np.deg2rad(5.0)
         is_stable = curr_angle_error < angle_success_threshold and omega_magnitude < omega_success_threshold
 
         if is_stable:
@@ -466,36 +466,53 @@ class AttitudeControlEnv(gym.Env):
             self.nsteps >= self.max_episode_steps
         )
 
-        # Calculate Per-Step Penalties
-        w_angle = 1.0 
-        w_omega = 0.5
-        w_power = - 0.001
-        w_stability = 4
+        # ==========================================================
+        # REWARD FUNCTION TUNING
+        # ==========================================================
+        
+        # 1. Weights
+        # We drastically reduce w_omega. Stability is a REQUIREMENT, not a goal.
+        # The goal is Pointing.
+        w_angle = 3.0       # Primary objective
+        w_omega = 0.5       # Reduced from 1.0 to prevent "farming"
+        w_act   = -0.05
 
-        # Normalize each penalty by its maximum possible value.
-        # Max angle error is pi radians.
-        max_angle_error_sq = np.pi**2
-        # penalty_angle = w_angle * (curr_angle_error**2 / max_angle_error_sq)
-        # r_orient = 1 - curr_angle_error / np.pi
-        r_orient = w_angle * np.exp(-5.0 * (curr_angle_error / np.pi)**2)
+        # 2. Define the "Stable Region"
+        # This is the velocity below which star tracking is possible.
+        STABILITY_THRESHOLD = 0.1  # rad/s
 
-        # Max omega is self.max_ang_velo.
-        max_omega_sq = self.max_ang_velo**2
-        # penalty_omega = w_omega * (omega_magnitude**2 / max_omega_sq)
-        # r_omega = 1.0 - np.clip(omega_magnitude / self.max_ang_velo, 0.0, 1.0)
-        r_omega = w_omega * np.exp(-5.0 * (omega_magnitude / self.max_ang_velo)**2)
+        # 3. Component 1: The Gate (Strict Tanh)
+        # This gates the pointing reward.
+        r_gate = 1.0 - np.tanh(omega_magnitude / STABILITY_THRESHOLD)
 
-        # Max action norm squared is 3.0 (for action space [-1, 1] on 3 axes).
-        max_power_sq = 3.0 
-        # penalty_power = w_power * (np.linalg.norm(action)**2 / max_power_sq)
-        r_act = w_power * (np.linalg.norm(action)**2 / max_power_sq)
+        # 4. Component 2: Pointing
+        # Standard linear reward, multiplied by the gate.
+        r_pointing = (1.0 - (curr_angle_error / np.pi)) * r_gate
 
-        # The agent gets a +1 reward for being stable, otherwise it's penalized.
-        # reward = 1.0 if is_stable else -(penalty_angle + penalty_omega + penalty_power + living_penalty)
-        reward = r_orient + r_omega + r_act
+        # 5. Component 3: Omega Reward (The Anti-Farming Fix)
+        # OLD WAY: 1.0 - (omega / 0.5)  <- Too generous at 0.2 rad/s
+        # NEW WAY: A generic penalty for velocity, plus a bonus for being strictly stable.
+        
+        # Part A: General Gradient (pulls 0.5 -> 0.0)
+        # We use a square root curve. It drops FAST. 
+        # If omega is 0.25 (50% max), reward is 1 - sqrt(0.5) = 0.29 (Low payout).
+        r_omega_general = 1.0 - np.sqrt(np.clip(omega_magnitude / self.max_ang_velo, 1e-6, 1.0))
+        
+        # Part B: Bonus for being inside the threshold
+        # If we are < 0.1 rad/s, we get an extra boost to lock it in.
+        r_omega_bonus = 1.0 if omega_magnitude < STABILITY_THRESHOLD else 0.0
+        
+        # Combine them (Average them or sum them)
+        r_omega = 0.7 * r_omega_general + 0.3 * r_omega_bonus
+
+        # 6. Action Cost
+        r_act = w_act * (np.linalg.norm(action)**2 / 3.0)
+
+        # 7. Total Reward
+        reward = (w_angle * r_pointing) + (w_omega * r_omega) + r_act
 
         if is_stable:
-            reward += 2.0
+            reward += 0.0
 
         # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
         TERMINAL_REWARD_SCALE = 500
@@ -530,10 +547,10 @@ class AttitudeControlEnv(gym.Env):
             reward = 0.0
 
         info = {
-            "reward_orient": r_orient,
-            "reward_omega": r_omega,
+            "reward_orient": w_angle * r_pointing,
+            "reward_omega": w_omega * r_omega,
             "reward_act": r_act,
-            "reward_bonus": 2.0 if is_stable else 0.0,
+            "reward_bonus": 0.0 if is_stable else 0.0,
             "angle_error_deg": np.rad2deg(curr_angle_error),
             "omega_mag": omega_magnitude
         }
@@ -596,7 +613,7 @@ class AttitudeControlEnv(gym.Env):
         self.B_body = quat_rotate(q_inertial_to_body, B_eci)
 
         # Normalize vectors (expected to be between -1.0 and 1.0)
-        omega_normalized = np.clip(self.omega / self.OMEGA_NORM, -5.0, 5.0)
+        omega_normalized = np.clip(self.omega / self.OMEGA_NORM, -2.0, 2.0)
         B_normalized = self.B_body / self.B_NORM
         dipole_normalized = self.actual_dipole / self.max_dipole_moment
         
