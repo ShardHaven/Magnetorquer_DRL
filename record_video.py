@@ -8,8 +8,6 @@ from agent import SACAgent, DDPGAgent, TD3Agent, ActorCriticAgent
 import os
 import sys
 from utils import NormalizationWrapper
-
-# --- ADDED IMPORTS ---
 from gymnasium.wrappers import FrameStackObservation, FlattenObservation
 
 # Helper function to convert Quaternion to Euler (Roll, Pitch, Yaw)
@@ -86,13 +84,8 @@ class SatelliteRenderer:
         
         # Reset the environment
         state, _ = self.env.reset()
-        
-        # --- MODIFIED: Access physics directly from unwrapped env ---
-        # The 'state' variable is now a flattened stack of 60 items. 
-        # extracting B-field from it is messy. It's safer to get the 
-        # true ground truth from the simulator class directly.
         q_attitude = self.env.unwrapped.q_attitude
-        b_body = self.env.unwrapped.B_body # This is always the current frame's B-field
+        b_body = self.env.unwrapped.B_body
         
         self.update_frame(q_attitude, b_body, np.zeros(3))
         self.plotter.write_frame()
@@ -195,21 +188,11 @@ if __name__ == "__main__":
 
     print(f"Video will be saved to: {final_output_path}")
 
-    # =========================================================================
-    # SETUP ENV WITH EXACT SAME WRAPPERS AS TRAINING
-    # =========================================================================
+
     env = AttitudeControlEnv(steps=args.steps, magnetic_model='dipole')
-    
-    # 1. Normalization
     env = NormalizationWrapper(env)
-    
-    # 2. Frame Stacking (The missing piece that caused size mismatch)
     env = FrameStackObservation(env, stack_size=4)
-    
-    # 3. Flattening
     env = FlattenObservation(env)
-    
-    # =========================================================================
 
     # Load Statistics
     if args.model.endswith('.pth'):
@@ -228,7 +211,7 @@ if __name__ == "__main__":
         print("WARNING: No statistics file found! Agent behavior will be erratic.")
 
     # Agent Dimensions
-    state_dim = env.observation_space.shape[0] # Should now be 60 (15 * 4)
+    state_dim = env.observation_space.shape[0]
     action_dim = env.action_space.shape[0]
     max_action = float(env.action_space.high[0])
     
