@@ -92,7 +92,7 @@ if not os.path.exists(current_run_model_dir):
 # Environment & Agent Setup
 # ============================
 env = AttitudeControlEnv(steps=MAX_STEPS, magnetic_model=MAGNETIC_MODEL)
-env = NormalizationWrapper(env)
+# env = NormalizationWrapper(env)
 env = FrameStackObservation(env, stack_size=4)
 env = FlattenObservation(env)
 state_dim = env.observation_space.shape[0]
@@ -178,6 +178,7 @@ for episode in range(start_episode, EPISODES + 1):
         ep_omega = 0
         ep_power = 0
         ep_bonus = 0
+        ep_error = 0
         
         for step in range(MAX_STEPS):
             step_counter += 1
@@ -189,6 +190,7 @@ for episode in range(start_episode, EPISODES + 1):
             ep_omega += info.get("reward_omega", 0)
             ep_power += info.get("reward_act", 0)
             ep_bonus += info.get("reward_bonus", 0)
+            ep_error += info.get("angle_error_deg", 0)
 
             agent.store_outcome(reward, done, truncated)
 
@@ -213,7 +215,7 @@ for episode in range(start_episode, EPISODES + 1):
         writer.add_scalar("Components/Omega", ep_omega, episode)
         writer.add_scalar("Components/Power", ep_power, episode)
         writer.add_scalar("Components/Bonus", ep_bonus, episode)
-        writer.add_scalar("Components/FinalAngleError", info["angle_error_deg"], episode)
+        writer.add_scalar("Components/FinalAngleError", ep_error / MAX_STEPS, episode)
 
         output = f"Ep {episode}/{EPISODES} | Reward: {episode_reward:.3f} | Loss: {total_ppo_loss:.4f} | Scale: {curriculum_scale:.2f}"
 
@@ -229,10 +231,15 @@ for episode in range(start_episode, EPISODES + 1):
         ep_omega = 0
         ep_power = 0
         ep_bonus = 0
+        ep_error = 0
         
         for step in range(MAX_STEPS):
-            current_noise = noise_scheduler.get_noise(episode)
-            action = agent.select_action(state, noise_std=current_noise)
+            if agent_type == "sac":
+                action = agent.select_action(state, evaluate=False)
+                current_noise = 0
+            else:
+                current_noise = noise_scheduler.get_noise(episode)
+                action = agent.select_action(state, noise_std=current_noise)
             
             next_state, reward, done, truncated, info = env.step(action)
 
@@ -240,6 +247,7 @@ for episode in range(start_episode, EPISODES + 1):
             ep_omega += info.get("reward_omega", 0)
             ep_power += info.get("reward_act", 0)
             ep_bonus += info.get("reward_bonus", 0)
+            ep_error += info.get("angle_error_deg", 0)
 
             agent.replay_buffer.push(state, action, reward, next_state, float(done and not truncated))
             actor_loss, critic_loss = agent.train(batch_size=BATCH_SIZE)
@@ -260,7 +268,8 @@ for episode in range(start_episode, EPISODES + 1):
         writer.add_scalar("Components/Omega", ep_omega, episode)
         writer.add_scalar("Components/Power", ep_power, episode)
         writer.add_scalar("Components/Bonus", ep_bonus, episode)
-        writer.add_scalar("Components/FinalAngleError", info["angle_error_deg"], episode)
+        writer.add_scalar("Components/FinalAngleError", ep_error / MAX_STEPS, episode)
+
         if train_steps > 0:
             avg_actor_loss = total_actor_loss / train_steps
             avg_critic_loss = total_critic_loss / train_steps
@@ -279,8 +288,8 @@ for episode in range(start_episode, EPISODES + 1):
     if args.curriculum == "gatekeeping":
         if success:
             gatekeeper_difficulty = min(0.5, gatekeeper_difficulty + GATEKEEPER_STEP)
-        else:
-            gatekeeper_difficulty = max(0.05, gatekeeper_difficulty - GATEKEEPER_DECAY)
+        # else:
+        #     gatekeeper_difficulty = max(0.05, gatekeeper_difficulty - GATEKEEPER_DECAY)
 
     end_time = time.time()
     elapsed_time = end_time - start_time

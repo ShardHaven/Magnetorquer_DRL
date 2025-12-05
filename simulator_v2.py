@@ -471,8 +471,8 @@ class AttitudeControlEnv(gym.Env):
         # ==========================================================
         
         # 1. Weights
-        w_angle = 2.5       
-        w_omega = 1.0       
+        w_angle = 3.0       
+        w_omega = 0.5       
         w_act   = -0.05     
 
         # 2. Orientation Component (Cauchy Kernel)
