@@ -471,70 +471,55 @@ class AttitudeControlEnv(gym.Env):
         # ==========================================================
         
         # 1. Weights
-        # We drastically reduce w_omega. Stability is a REQUIREMENT, not a goal.
-        # The goal is Pointing.
-        w_angle = 3.0       # Primary objective
-        w_omega = 0.5       # Reduced from 1.0 to prevent "farming"
-        w_act   = -0.05
+        w_angle = 2.0       
+        w_omega = 1.5       
+        w_act   = -0.05     
 
-        # 2. Define the "Stable Region"
-        # This is the velocity below which star tracking is possible.
-        STABILITY_THRESHOLD = 0.1  # rad/s
+        # 2. Orientation Component (Cauchy Kernel)
+        # Using a width factor (k=5) ensures a good slope even at 90+ degrees error.
+        # This replaces the Gaussian and the Linear-Gated approach.
+        r_pointing = 1.0 / (1.0 + 5.0 * curr_angle_error**2)
 
-        # 3. Component 1: The Gate (Strict Tanh)
-        # This gates the pointing reward.
-        r_gate = 1.0 - np.tanh(omega_magnitude / STABILITY_THRESHOLD)
-
-        # 4. Component 2: Pointing
-        # Standard linear reward, multiplied by the gate.
-        r_pointing = (1.0 - (curr_angle_error / np.pi)) * r_gate
-
-        # 5. Component 3: Omega Reward (The Anti-Farming Fix)
-        # OLD WAY: 1.0 - (omega / 0.5)  <- Too generous at 0.2 rad/s
-        # NEW WAY: A generic penalty for velocity, plus a bonus for being strictly stable.
+        # 3. Angular Velocity Component (Smooth Limit)
+        # We want to encourage 0.0, but we do NOT want to gate the pointing.
+        # This kernel is steeper (k=50) because we want precise stability.
+        # At 0.1 rad/s (approx stability threshold), this rewards ~0.66
+        # At 0.5 rad/s (max spin), this rewards ~0.07
+        r_omega = 1.0 / (1.0 + 50.0 * omega_magnitude**2)
         
-        # Part A: General Gradient (pulls 0.5 -> 0.0)
-        # We use a square root curve. It drops FAST. 
-        # If omega is 0.25 (50% max), reward is 1 - sqrt(0.5) = 0.29 (Low payout).
-        r_omega_general = 1.0 - np.sqrt(np.clip(omega_magnitude / self.max_ang_velo, 1e-6, 1.0))
-        
-        # Part B: Bonus for being inside the threshold
-        # If we are < 0.1 rad/s, we get an extra boost to lock it in.
-        r_omega_bonus = 1.0 if omega_magnitude < STABILITY_THRESHOLD else 0.0
-        
-        # Combine them (Average them or sum them)
-        r_omega = 0.7 * r_omega_general + 0.3 * r_omega_bonus
+        # 4. Action Cost (L2 Norm)
+        # Encourages efficiency, preventing "bang-bang" controller jitter.
+        r_act = w_act * np.sum(np.square(action))
 
-        # 6. Action Cost
-        r_act = w_act * (np.linalg.norm(action)**2 / 3.0)
+        # 5. Total Step Reward
+        # Max theoretical: 2.0 + 1.5 + 0 = 3.5
+        step_reward = (w_angle * r_pointing) + (w_omega * r_omega) + r_act
+        reward = step_reward
 
-        # 7. Total Reward
-        reward = (w_angle * r_pointing) + (w_omega * r_omega) + r_act
-
-        if is_stable:
-            reward += 0.0
-
-        # Define the scale of the terminal rewards. This is now the largest reward/penalty possible.
-        TERMINAL_REWARD_SCALE = 500
-
+        # 6. Terminal Logic
         truncated = False
 
         if done and self.steps_beyond_done is None:
             self.steps_beyond_done = 0
             
             if omega_magnitude > self.max_ang_velo:
-                # Failure penalty is a large, fixed negative value.
-                reward -= TERMINAL_REWARD_SCALE
+                # CRASH PENALTY
+                # Instead of -500, we use a penalty equivalent to losing 
+                # ~5 seconds of perfect operations. This is "bad enough" 
+                # to avoid, but not so bad it causes Q-value explosion.
+                reward -= 20.0 
 
             elif self.stable_steps_counter >= self.required_stable_steps:
-                # Success bonus keeps the incentive for speed, but is scaled.
-                time_bonus = self.max_episode_steps - self.nsteps
-                reward += TERMINAL_REWARD_SCALE + 4.0 * time_bonus # finishing fast gives higher reward than continuing
-
+                # SUCCESS BONUS (The "Mathematically Correct" Approach)
+                # We assume that if the agent remained in the sim, it would 
+                # continue to get max reward. We pay that out now.
+                steps_remaining = self.max_episode_steps - self.nsteps
+                max_possible_reward = w_angle + w_omega # 3.5
+                reward += steps_remaining * max_possible_reward
+                
             elif self.nsteps >= self.max_episode_steps:
-                # Timeout penalty is a medium, fixed negative value.
                 truncated = True
-                reward += 0
+
         elif done:
             # Handle calls to step() after the episode is already done.
             if self.steps_beyond_done == 0:
