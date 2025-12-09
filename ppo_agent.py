@@ -61,9 +61,6 @@ class ActorCritic(nn.Module):
         
         action_raw = dist.sample()
         action_logprob = dist.log_prob(action_raw).sum(axis=-1)
-        
-        # Simple clamping for the environment
-        # Note: Some implementations use TanhNormal, but this is standard for "vanilla" PPO
         action_clamped = torch.clamp(action_raw, -1.0, 1.0) * self.max_action
 
         return action_clamped, action_raw, action_logprob
@@ -118,7 +115,7 @@ class PPOAgent:
         self.buffer.is_terminals.append(is_terminal)
 
     def update(self, next_state, done):
-        # 1. Prepare data (Now we move to GPU)
+        # Prepare data (Now we move to GPU)
         old_states = torch.stack(self.buffer.states, dim=0).to(self.device)
         old_actions = torch.stack(self.buffer.actions, dim=0).to(self.device)
         old_logprobs = torch.stack(self.buffer.logprobs, dim=0).to(self.device)
@@ -126,7 +123,7 @@ class PPOAgent:
         rewards = np.array(self.buffer.rewards)
         is_terminals = np.array(self.buffer.is_terminals)
         
-        # 2. GAE Calculation
+        # GAE Calculation
         with torch.no_grad():
             values = self.policy.critic(old_states).squeeze().cpu().numpy()
             next_state_tensor = torch.FloatTensor(next_state).unsqueeze(0).to(self.device)
@@ -138,7 +135,7 @@ class PPOAgent:
         gae = 0
         for step in reversed(range(len(rewards))):
             if step == len(rewards) - 1:
-                next_non_terminal = 1.0 - float(done) # External done flag for the very last step
+                next_non_terminal = 1.0 - float(done)
                 next_val = next_value
             else:
                 next_non_terminal = 1.0 - float(is_terminals[step])
@@ -155,7 +152,7 @@ class PPOAgent:
         # Normalize advantages
         advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
 
-        # 3. Optimization
+        # Optimization
         dataset_size = len(old_states)
 
         avg_loss = 0
@@ -183,7 +180,6 @@ class PPOAgent:
                 surr2 = torch.clamp(ratios, 1-self.eps_clip, 1+self.eps_clip) * mb_advantages
 
                 # Value function loss (Vanilla MSE)
-                # Note: Some implementations clip value loss too, but MSE is fine for basic PPO
                 loss_value = self.MseLoss(state_values, mb_returns)
 
                 # Entropy loss
@@ -199,7 +195,7 @@ class PPOAgent:
                 self.optimizer.zero_grad()
                 loss.backward()
                 
-                # Gradient Clipping (Global Norm) - Essential for stability
+                # Gradient Clipping (Global Norm)
                 nn.utils.clip_grad_norm_(self.policy.parameters(), 0.5)
                 
                 self.optimizer.step()

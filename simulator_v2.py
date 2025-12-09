@@ -470,33 +470,28 @@ class AttitudeControlEnv(gym.Env):
         # REWARD FUNCTION TUNING
         # ==========================================================
         
-        # 1. Weights
+        # Weights
         w_angle = 3.0       
         w_omega = 0.5       
         w_act   = -0.05     
 
-        # 2. Orientation Component (Cauchy Kernel)
-        # Using a width factor (k=5) ensures a good slope even at 90+ degrees error.
-        # This replaces the Gaussian and the Linear-Gated approach.
+        # Orientation Component (Cauchy Kernel)
         r_pointing = 1.0 / (1.0 + 5.0 * curr_angle_error**2)
 
-        # 3. Angular Velocity Component (Smooth Limit)
-        # We want to encourage 0.0, but we do NOT want to gate the pointing.
-        # This kernel is steeper (k=50) because we want precise stability.
-        # At 0.1 rad/s (approx stability threshold), this rewards ~0.66
-        # At 0.5 rad/s (max spin), this rewards ~0.07
+        # Angular Velocity Component (Smooth Limit)
+        # Steeper kernel (k=50) because we want precise stability
         r_omega = 1.0 / (1.0 + 50.0 * omega_magnitude**2)
         
-        # 4. Action Cost (L2 Norm)
+        # Action Cost (L2 Norm)
         # Encourages efficiency, preventing "bang-bang" controller jitter.
         r_act = w_act * np.sum(np.square(action))
 
-        # 5. Total Step Reward
+        # Total Step Reward
         # Max theoretical: 2.0 + 1.5 + 0 = 3.5
         step_reward = (w_angle * r_pointing) + (w_omega * r_omega) + r_act
         reward = step_reward
 
-        # 6. Terminal Logic
+        # Terminal Logic
         truncated = False
 
         if done and self.steps_beyond_done is None:
@@ -504,15 +499,10 @@ class AttitudeControlEnv(gym.Env):
             
             if omega_magnitude > self.max_ang_velo:
                 # CRASH PENALTY
-                # Instead of -500, we use a penalty equivalent to losing 
-                # ~5 seconds of perfect operations. This is "bad enough" 
-                # to avoid, but not so bad it causes Q-value explosion.
                 reward -= 20.0 
 
             elif self.stable_steps_counter >= self.required_stable_steps:
-                # SUCCESS BONUS (The "Mathematically Correct" Approach)
-                # We assume that if the agent remained in the sim, it would 
-                # continue to get max reward. We pay that out now.
+                # SUCCESS BONUS
                 steps_remaining = self.max_episode_steps - self.nsteps
                 max_possible_reward = w_angle + w_omega # 3.5
                 reward += steps_remaining * max_possible_reward

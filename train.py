@@ -30,7 +30,6 @@ class ExplorationNoiseDecay:
 # ============================
 # Config
 # ============================
-
 parser = argparse.ArgumentParser(description="Train a RL agent for satellite attitude control.")
 parser.add_argument("--agent", type=str, default="ddpg", help="Type of agent to use: sac, ddpg, ppo")
 parser.add_argument("--load-model", type=str, default=None, help="Full path to a saved .pth model file to load (e.g., ./models/run_1/ppo_ep500.pth).")
@@ -74,13 +73,13 @@ SUCCESS_THRESHOLD = 3000  # Reward to consider an episode successful
 timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 run_name = f"{args.agent}_{timestamp}"
 
-# 1. Setup TensorBoard Directory
+# Setup TensorBoard Directory
 if args.log_dir is None:
     run_log_dir = os.path.join(BASE_LOG_DIR, run_name)
 else:
     run_log_dir = args.log_dir
 
-# 2. Setup Model Save Directory for THIS run
+# Setup Model Save Directory for THIS run
 # e.g., ./models/ppo_2023-11-26_12-30-00/
 current_run_model_dir = os.path.join(BASE_MODEL_DIR, run_name)
 
