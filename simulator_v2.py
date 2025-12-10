@@ -335,7 +335,7 @@ class AttitudeControlEnv(gym.Env):
 
         self.initial_semi_major_axis_m = a
 
-        # Eccentricity (e): 0 for circular, <0.01 is "near-circular"
+        # Eccentricity (e): 0 for circular, <0.01 is near-circular
         self.initial_eccentricity = e
 
         # Inclination (i): Angle of the orbit plane from the equator.
@@ -363,7 +363,7 @@ class AttitudeControlEnv(gym.Env):
         # SATELLITE PARAMETERS
         mass = 1.33 # kg
         side_length = 0.1 # meters
-        I_val = (1/6) * mass * side_length**2 # assume symmetry for now, having enough trouble training as is
+        I_val = (1/6) * mass * side_length**2
         self.I = np.array([I_val, I_val, I_val])
 
         # MAGNETORQUER PARAMETERS
