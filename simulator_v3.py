@@ -327,7 +327,7 @@ class AttitudeControlEnv(gym.Env):
 
         self.initial_semi_major_axis_m = a
 
-        # Eccentricity (e): 0 for circular, <0.01 is "near-circular"
+        # Eccentricity (e): 0 for circular, <0.01 is near-circular
         self.initial_eccentricity = e
 
         # Inclination (i): Angle of the orbit plane from the equator.
@@ -564,6 +564,7 @@ class AttitudeControlEnv(gym.Env):
     
 # ==============================================================================
 # Test run (to be changed later)
+# ==============================================================================
 if __name__ == '__main__':
     env = AttitudeControlEnv()
     obs, info = env.reset()
