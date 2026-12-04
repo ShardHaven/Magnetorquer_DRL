@@ -11,7 +11,7 @@ import ppigrf
 import pandas as pd
 
 # ==============================================================================
-# JIT-Compiled Helper Functions (No changes here)
+# JIT-Compiled Helper Functions
 # ==============================================================================
 
 @jit(nopython=True)

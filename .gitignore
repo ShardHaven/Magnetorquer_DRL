@@ -1,1 +1,13 @@
 Miniconda3-latest-Linux-x86_64.sh
+
+# Python
+__pycache__/
+*.pyc
+
+# Training outputs: only the final SAC run is kept in the repo
+models/*
+!models/sac_2025-12-05_10-37-56/
+runs/*
+!runs/sac_2025-12-05_10-37-56/
+videos/*
+!videos/sac_2025-12-03_18-52-51_sac_ep500.mp4

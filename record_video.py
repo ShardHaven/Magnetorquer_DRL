@@ -189,18 +189,22 @@ if __name__ == "__main__":
     print(f"Video will be saved to: {final_output_path}")
 
 
-    env = AttitudeControlEnv(steps=args.steps, magnetic_model='dipole')
-    env = NormalizationWrapper(env)
-    env = FrameStackObservation(env, stack_size=4)
-    env = FlattenObservation(env)
-
-    # Load Statistics
+    # Models trained before 2025-12-05 normalized observations and saved a _stats.pkl next to
+    # their weights. Later models, including the final SAC run, were trained on raw observations
+    # (see train.py), so normalization is only applied when a stats file exists.
     if args.model.endswith('.pth'):
         stats_path = args.model.replace(".pth", "_stats.pkl")
     else:
         stats_path = args.model + "_stats.pkl"
-        
-    if os.path.exists(stats_path):
+    use_normalization = os.path.exists(stats_path)
+
+    env = AttitudeControlEnv(steps=args.steps, magnetic_model='dipole')
+    if use_normalization:
+        env = NormalizationWrapper(env)
+    env = FrameStackObservation(env, stack_size=4)
+    env = FlattenObservation(env)
+
+    if use_normalization:
         print(f"Loading normalization stats from {stats_path}...")
         # Use get_wrapper_attr because env is wrapped multiple times
         try:
@@ -208,7 +212,7 @@ if __name__ == "__main__":
         except AttributeError:
              print("Warning: Could not find load_stats in wrappers.")
     else:
-        print("WARNING: No statistics file found! Agent behavior will be erratic.")
+        print("No normalization stats found; using raw observations, as train.py does.")
 
     # Agent Dimensions
     state_dim = env.observation_space.shape[0]
